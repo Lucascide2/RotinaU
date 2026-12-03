@@ -96,9 +96,13 @@ export function prepareWeeks(state: State, now: Date): State {
     dismissed: current === state.weekStart ? state.dismissed : [] };
 }
 
-export function isEarly(weekStart: string, s: Session) {
-  return s.status === "done" && !!s.completedAt && new Date(s.completedAt) < plannedAt(weekStart, s);
+export function isEarly(weekStart: string, s: Session, now = new Date()) {
+  if (s.status !== "done" || !s.completedAt) return false;
+  const planned = plannedAt(weekStart, s);
+  const dayStart = plannedAt(weekStart, { ...s, start: "00:00" });
+  return new Date(s.completedAt) < planned && dayStart > now;
 }
+
 export function isOverdue(weekStart: string, s: Session, now = new Date()) {
   return s.status === "missed" || (s.status === "pending" && plannedEnd(weekStart, s) < now);
 }
@@ -148,20 +152,107 @@ export function withSessionGaps(sessions: Session[]): Session[] {
   return sessions.map((session) => adjusted.get(session.id) ?? session);
 }
 
-export function buildSlots(days: Day[], duration: number): Slot[] {
+const MIN_SLOT = 10 // minutos; ajuste (ou use Math.floor(duration / 2))
+
+export function buildSlots(
+  days: Day[],
+  duration: number,
+  existing: Array<{ day: number; start: string | number; end: string | number }> = [],
+): Slot[] {
   const slots: Slot[] = [];
+
   days.forEach((d, day) => {
     if (!d.enabled) return;
-    for (let t = toMin(d.start); t + duration <= toMin(d.end); t += duration + SESSION_GAP) slots.push({ day, start: t, end: t + duration });
+
+    const dayStart = toMin(d.start);
+    const dayEnd = toMin(d.end);
+
+    const busy = existing
+      .filter((e) => e.day === day)
+      .map((e) => ({
+        start: typeof e.start === "number" ? e.start : toMin(e.start),
+        end: typeof e.end === "number" ? e.end : toMin(e.end),
+      }))
+      .sort((a, b) => a.start - b.start);
+
+    // Preenche a janela [t, limit) com slots; o último pode ser encurtado
+    const fill = (from: number, limit: number): number => {
+      let t = from;
+      while (t < limit) {
+        const slotEnd = Math.min(t + duration, limit);
+        if (slotEnd - t < MIN_SLOT) break;
+        slots.push({ day, start: t, end: slotEnd });
+        t = slotEnd + SESSION_GAP;
+      }
+      return t;
+    };
+
+    let t = dayStart;
+
+    for (const b of busy) {
+      // janela livre antes deste slot existente (respeitando o gap)
+      fill(t, Math.min(dayEnd, b.start - SESSION_GAP));
+      // continua depois dele
+      t = Math.max(t, b.end + SESSION_GAP);
+    }
+
+    // janela final, até o fim do dia
+    fill(t, dayEnd);
   });
+
   return slots;
 }
 
+function fitLastSlotToDayBudget(slots: Slot[], days: Day[]): Slot[] {
+  if (!slots.length) return slots;
+
+  const result = slots.map((s) => ({ ...s }));
+  const lastIndex = result.length - 1;
+  const last = result[lastIndex]!;
+  const dayCfg = days[last.day];
+
+  if (!dayCfg?.enabled) return result;
+
+  const dayStart = toMin(dayCfg.start);
+  const dayEnd = toMin(dayCfg.end);
+  const dayBudget = Math.max(0, dayEnd - dayStart);
+
+  // Soma o tempo já usado pelos slots anteriores no mesmo dia + os gaps entre eles
+  const sameDayPrev = result.slice(0, lastIndex).filter((item) => item.day === last.day);
+  const usedMinutes = sameDayPrev.reduce(
+    (acc, item) => acc + Math.max(0, item.end - item.start),
+    0,
+  );
+  // Cada slot anterior no mesmo dia exige um SESSION_GAP antes do próximo
+  const gapsMinutes = sameDayPrev.length * SESSION_GAP;
+
+  const remainingMinutes = dayBudget - usedMinutes - gapsMinutes;
+  const lastDuration = Math.max(0, last.end - last.start);
+
+  if (remainingMinutes <= 0) {
+    result.pop();
+    return result;
+  }
+
+  if (lastDuration > remainingMinutes || last.start + lastDuration > dayEnd) {
+    const cappedEnd = Math.min(last.start + remainingMinutes, dayEnd);
+    if (cappedEnd <= last.start) {
+      result.pop();
+    } else {
+      result[lastIndex] = { ...last, end: cappedEnd };
+    }
+  }
+
+  return result;
+}
+
+
 /** Gera rotina: proporcional à prioridade, com revisões em dias diferentes do estudo inicial. */
 export function generate(days: Day[], subjects: Subject[], duration: number, blocked: Slot[] = [], after?: Date, weekStart?: string): Session[] {
-  let slots = buildSlots(days, duration).filter(
-    (s) => !blocked.some((b) => b.day === s.day && s.start < b.end + SESSION_GAP && b.start < s.end + SESSION_GAP),
+  let slots = buildSlots(days, duration, blocked).filter(
+    (s) => !blocked.some((b) => conflictsWithGap(b, s)),
   );
+
   if (after && weekStart) slots = slots.filter((s) => plannedAt(weekStart, { day: s.day, start: toTime(s.start) }) > after);
   if (!subjects.length || !slots.length) return [];
   const reviewCount = slots.length >= 3 ? Math.max(1, Math.round(slots.length * 0.2)) : 0;
@@ -195,9 +286,10 @@ export function generate(days: Day[], subjects: Subject[], duration: number, blo
 /** Procura horário futuro livre, preferindo o dia menos carregado. */
 export function findFreeSlot(state: State, s: Session, now = new Date()) {
   const len = toMin(s.end) - toMin(s.start);
-  const slots = buildSlots(state.days, len).filter((sl) => {
+  const otherSessions = state.sessions.filter((o) => o.id !== s.id);
+  const slots = buildSlots(state.days, len, otherSessions).filter((sl) => {
     if (plannedAt(state.weekStart, { day: sl.day, start: toTime(sl.start) }) <= now) return false;
-    return !state.sessions.some((o) => o.id !== s.id && o.day === sl.day && toMin(o.start) < sl.end + SESSION_GAP && sl.start < toMin(o.end) + SESSION_GAP);
+    return !otherSessions.some((o) => conflictsWithGap(o, sl));
   });
   if (!slots.length) return null;
   const load = (d: number) => state.sessions.filter((o) => o.day === d).length;
@@ -206,11 +298,17 @@ export function findFreeSlot(state: State, s: Session, now = new Date()) {
   return { day: sl.day, start: toTime(sl.start), end: toTime(sl.end) };
 }
 
-/** Dia cumprido: todas as sessões planejadas daquele dia concluídas no próprio dia. */
+/**
+ * Dia cumprido: todas as sessões planejadas daquele dia concluídas
+ * no próprio dia OU antecipadas. Conclusão depois do dia (atraso) não conta.
+ */
 function dayFulfilled(state: State, date: Date): boolean | null {
   const list = sessionsForDate(state, date);
   if (!list.length) return null; // dia sem sessões não conta nem quebra
-  return list.every((s) => s.status === "done" && !!s.completedAt && dayKey(new Date(s.completedAt)) === dayKey(date));
+  const dayEnd = new Date(date.getFullYear(), date.getMonth(), date.getDate() + 1);
+  return list.every(
+    (s) => s.status === "done" && !!s.completedAt && new Date(s.completedAt) < dayEnd,
+  );
 }
 
 /** Dias seguidos: incrementa a cada dia cumprido; zera se o dia anterior não foi cumprido. */
@@ -270,33 +368,48 @@ export type Replan = {
   weekStart: string;
 };
 
+export function conflictsWithGap(
+  a: { day: number; start: string | number; end: string | number },
+  b: { day: number; start: string | number; end: string | number },
+): boolean {
+  if (a.day !== b.day) return false;
+  const aStart = typeof a.start === "number" ? a.start : toMin(a.start);
+  const aEnd = typeof a.end === "number" ? a.end : toMin(a.end);
+  const bStart = typeof b.start === "number" ? b.start : toMin(b.start);
+  const bEnd = typeof b.end === "number" ? b.end : toMin(b.end);
+  return bStart < aEnd + SESSION_GAP && aStart < bEnd + SESSION_GAP;
+}
+
+export function getKeptSessions(state: State, current: string, now: Date): Session[] {
+  const today = weekIndexOf(now);
+  const old = state.weeks?.[current] ?? (state.weekStart === current ? state.sessions : []);
+
+  return old.filter(
+    (s) =>
+      s.day < today ||
+      s.status === "done" ||
+      (s.day === today && plannedAt(current, s) <= now),
+  );
+}
+
 export function replanFromToday(
   state: State,
   fresh: Session[],
   now = new Date(),
 ): Replan {
-  // ...corpo igual
   const current = mondayOf(now).toISOString();
   const today = weekIndexOf(now);
   const lastProtectedOffset = today + PROTECTED_DAYS_AHEAD;
 
-  const old = state.weeks?.[current] ?? (state.weekStart === current ? state.sessions : []);
+  const kept = getKeptSessions(state, current, now);
 
-  // Mantém: dias passados, realizadas, e o que de hoje já passou do horário.
-  const kept = old.filter(
-    (s) =>
-      s.day < today ||
-      s.status === "done" ||
-      (s.day === today && plannedAt(current, s) <= now)
-  );
   const freshCurrent = fresh.filter(
     (s) =>
       (s.day > today || (s.day === today && plannedAt(current, s) > now)) &&
-      !kept.some((k) => overlaps(k, s)),
+      !kept.some((k) => conflictsWithGap(k, s)),
   );
 
   const sessions = [...kept, ...freshCurrent];
-
   const weeks: Record<string, Session[]> = { ...state.weeks, [current]: sessions };
 
   for (const key of Object.keys(weeks)) {
@@ -304,11 +417,11 @@ export function replanFromToday(
 
     const weekOffset = Math.round((new Date(key).getTime() - new Date(current).getTime()) / WEEK_MS);
     const done = (weeks[key] ?? []).filter(
-      (s) => s.status === "done" && weekOffset * 7 + s.day <= lastProtectedOffset
+      (s) => s.status === "done" && weekOffset * 7 + s.day <= lastProtectedOffset,
     );
     const replanned = fresh
       .map((s) => ({ ...s, id: uid() }))
-      .filter((s) => !done.some((d) => overlaps(d, s)));
+      .filter((s) => !done.some((d) => conflictsWithGap(d, s)));
 
     weeks[key] = [...done, ...replanned];
   }

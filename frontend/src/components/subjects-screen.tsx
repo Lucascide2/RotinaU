@@ -3,7 +3,7 @@ import { useState } from "react";
 import { Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 
 import { Card, PrimaryButton, Screen } from "./ui";
-import { PRIORITY_LABEL, allWeeks, buildSlots, generate, historyFor, mondayOf, replanFromToday, shiftWeek, uid, type Priority, type State } from "../lib/rotina";
+import { PRIORITY_LABEL, allWeeks, buildSlots, generate, getKeptSessions, historyFor, mondayOf, replanFromToday, shiftWeek, toMin, uid, type Priority, type State } from "../lib/rotina";
 import { colors, fonts, radius } from "../theme/colors";
 import { generateSafe, generateWithLLM } from "@/lib/rotina-ai";
 
@@ -40,20 +40,29 @@ export function SubjectsScreen({ state, update }: Props) {
       const weekStart = mondayOf(now).toISOString();
       const nextKey = shiftWeek(weekStart, 1);
   
-      const { sessions: fresh, source } = await generateSafe({
+      const hasExisting = state.sessions.length > 0 || Boolean(state.weeks);
+      const keptBlocked = hasExisting
+        ? getKeptSessions(state, weekStart, now).map((s) => ({
+            day: s.day,
+            start: toMin(s.start),
+            end: toMin(s.end),
+          }))
+        : [];
+  
+      const { sessions: fresh } = await generateSafe({
         days: state.days,
         subjects: valid,
         duration: state.duration,
+        blocked: keptBlocked,
         weekStart,
         now,
         history: historyFor(allWeeks(state), weekStart),
       });
-      if (!fresh.length) return;
+      if (!fresh.length && !keptBlocked.length) return;
   
-      const patch =
-        state.sessions.length || state.weeks
-          ? replanFromToday(state, fresh, now)
-          : { sessions: fresh, weeks: { [weekStart]: fresh }, weekStart };
+      const patch = hasExisting
+        ? replanFromToday(state, fresh, now)
+        : { sessions: fresh, weeks: { [weekStart]: fresh }, weekStart };
   
       let weeks = patch.weeks;
       if (!weeks[nextKey]) {

@@ -55,7 +55,7 @@
     "ios": "expo start --ios",
     "web": "expo start --web",
     "lint": "expo lint",
-    "build:web": "expo export --platform web && copy vercel.json dist/"
+    "build:web": "npx expo export --platform web && copy vercel.json dist/"
   },
   "private": true
 }

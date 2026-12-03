@@ -3,6 +3,7 @@ import {
   SESSION_GAP,
   State,
   buildSlots,
+  conflictsWithGap,
   generate,
   historyFor,
   mondayOf,
@@ -11,6 +12,7 @@ import {
   toTime,
   uid,
   withSessionGaps,
+// fitLastSlotToDayBudget,
   type Day,
   type Session,
   type Slot,
@@ -277,9 +279,9 @@ import {
       source: "fallback",
     });
   
-    // 1) Slots livres: mesma lógica do algoritmo original (disponibilidade + bloqueios + "after")
-    let slots = buildSlots(days, duration).filter(
-      (s) => !blocked.some((b) => b.day === s.day && s.start < b.end + SESSION_GAP && b.start < s.end + SESSION_GAP),
+    // 1) Slots livres: continua a partir do fim real do último slot existente no dia (t.end + SESSION_GAP)
+    let slots = buildSlots(days, duration, blocked).filter(
+      (s) => !blocked.some((b) => conflictsWithGap(b, s)),
     );
     if (after) slots = slots.filter((s) => plannedAt(weekStart, { day: s.day, start: toTime(s.start) }) > after);
     slots = [...slots].sort((a, b) => a.day - b.day || a.start - b.start);
@@ -304,7 +306,7 @@ import {
   
       const content = buildUserPayload(now, subjects, stats, entries, slotPayload);
       const text = await callLLM(endpoint, content, Math.min(8000, 400 + slots.length * 40), signal);
-
+  
       // 3) Validação
       const subjectIds = new Set(subjects.map((s) => s.id));
       const plan = parsePlan(text, slots.length, subjectIds);
@@ -329,7 +331,7 @@ import {
   
       return { sessions, source: "llm" };
     } catch (err) {
-      if (signal?.aborted) throw err; // cancelamento pedido pelo chamador
+      if (signal?.aborted) throw err;
       console.warn("[rotina-ai] falha na LLM, usando algoritmo padrão:", err);
       return fallback();
     }
