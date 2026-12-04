@@ -121,7 +121,7 @@ export function PremiumCrown({ onPremiumChange, onUnauthorized }: Props) {
                 <Text style={styles.text}>Seu premium já está ativo. Aproveite a geração de sessões de estudo com a LLM! 🎉</Text>
               ) : (
                 <>
-                  <Text style={styles.text}>Digite o seu código único para liberar o uso de uma LLM na geração de sessões de estudo com a versão premium.</Text>
+                  <Text style={styles.text}>Digite o seu código único para liberar utilizar uma LLM para a geração de sessões de estudo e para conversar sobre sua rotina, com a versão premium.</Text>
 
                   <TextInput
                     value={code}

@@ -263,7 +263,7 @@ const styles = StyleSheet.create({
     width: 48,
     height: 46,
     borderRadius: 14,
-    backgroundColor: colors.warning,
+    backgroundColor: "#2e2670",
     alignItems: "center",
     justifyContent: "center",
   },  

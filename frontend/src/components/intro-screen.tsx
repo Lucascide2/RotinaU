@@ -4,10 +4,22 @@ import { StyleSheet, Text, View } from "react-native";
 import { Card, GradientBox, Page, PrimaryButton } from "./ui";
 import { colors, fonts, radius } from "../theme/colors";
 
-const ITEMS: [string, string][] = [
-  ["Disponibilidade", "Informe quando você realmente pode estudar."],
-  ["Prioridades", "Marque a dificuldade de cada disciplina."],
-  ["Rotina sugerida", "Receba uma divisão semanal editável."],
+type Item = { title: string; desc: string; premium?: boolean };
+
+const ITEMS: Item[] = [
+  {
+    title: "Disponibilidade e prioridades",
+    desc: "Informe quando você pode estudar e marque a dificuldade de cada disciplina.",
+  },
+  {
+    title: "Rotina sugerida",
+    desc: "Receba uma divisão semanal editável, que se ajusta ao que você já estudou e ao que ficou pendente.",
+  },
+  {
+    title: "Versão premium",
+    desc: "Com o seu código único, uma IA gera as sessões de estudo e você conversa com ela sobre a rotina, pedindo ajustes direto no chat.",
+    premium: true,
+  },
 ];
 
 export function IntroScreen({ onStart }: { onStart: () => void }) {
@@ -24,14 +36,21 @@ export function IntroScreen({ onStart }: { onStart: () => void }) {
       </Text>
 
       <View style={styles.list}>
-        {ITEMS.map(([t, d]) => (
-          <Card key={t} style={styles.item}>
-            <View style={styles.bullet}>
-              <View style={styles.bulletDot} />
+        {ITEMS.map((item) => (
+          <Card key={item.title} style={[styles.item, item.premium && styles.itemPremium]}>
+            <View style={[styles.bullet, item.premium && styles.bulletPremium]}>
+              <View style={[styles.bulletDot, item.premium && styles.bulletDotPremium]} />
             </View>
             <View style={styles.itemText}>
-              <Text style={styles.itemTitle}>{t}</Text>
-              <Text style={styles.itemDesc}>{d}</Text>
+              <View style={styles.titleRow}>
+                <Text style={styles.itemTitle}>{item.title}</Text>
+                {item.premium ? (
+                  <View style={styles.badge}>
+                    <Text style={styles.badgeText}>Premium</Text>
+                  </View>
+                ) : null}
+              </View>
+              <Text style={styles.itemDesc}>{item.desc}</Text>
             </View>
           </Card>
         ))}
@@ -61,6 +80,7 @@ const styles = StyleSheet.create({
   },
   list: { marginTop: 24, gap: 12 },
   item: { flexDirection: "row", gap: 12 },
+  itemPremium: { borderWidth: 1, borderColor: colors.warning },
   bullet: {
     marginTop: 2,
     width: 24,
@@ -70,8 +90,18 @@ const styles = StyleSheet.create({
     borderRadius: radius.md,
     backgroundColor: colors.primarySoft,
   },
+  bulletPremium: { backgroundColor: colors.warningSoft },
   bulletDot: { width: 10, height: 10, borderRadius: radius.full, backgroundColor: colors.primary },
+  bulletDotPremium: { backgroundColor: colors.warning },
   itemText: { flex: 1 },
+  titleRow: { flexDirection: "row", alignItems: "center", gap: 8, flexWrap: "wrap" },
   itemTitle: { fontFamily: fonts.bold, fontSize: 16, color: colors.foreground },
+  badge: {
+    borderRadius: radius.full,
+    backgroundColor: colors.warningSoft,
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+  },
+  badgeText: { fontFamily: fonts.bold, fontSize: 11, color: colors.warning },
   itemDesc: { fontFamily: fonts.regular, fontSize: 12, lineHeight: 16, color: colors.mutedForeground },
 });
