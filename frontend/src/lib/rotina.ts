@@ -301,7 +301,7 @@ export function findFreeSlot(state: State, s: Session, now = new Date()) {
 /**
  * Dia cumprido: todas as sessões planejadas daquele dia concluídas
  * no próprio dia OU antecipadas. Conclusão depois do dia (atraso) não conta.
- */
+ Usado só pelo streak: no próprio dia ou antecipado. Atraso não conta. */
 function dayFulfilled(state: State, date: Date): boolean | null {
   const list = sessionsForDate(state, date);
   if (!list.length) return null; // dia sem sessões não conta nem quebra
@@ -332,12 +332,32 @@ export function stats(state: State, now = new Date()) {
   const done = state.sessions.filter((s) => s.status === "done");
   const early = done.filter((s) => isEarly(state.weekStart, s));
   const missed = state.sessions.filter((s) => isOverdue(state.weekStart, s, now));
-  const daySet = new Set(done.map((s) => dayKey(new Date(s.completedAt!))));
-  let streak = 0;
-  const cur = new Date(now);
-  if (!daySet.has(dayKey(cur))) cur.setDate(cur.getDate() - 1);
-  while (daySet.has(dayKey(cur))) { streak++; cur.setDate(cur.getDate() - 1); }
-  return { total: state.sessions.length, done: done.length, early: early.length, missed: missed.length, days: daySet.size, streak };
+
+  const weeks: Record<string, Session[]> = { ...(state.weeks ?? {}) };
+  if (state.weekStart && !weeks[state.weekStart]) weeks[state.weekStart] = state.sessions;
+
+  const todayEnd = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+  const studied = new Set<string>();
+
+  for (const [weekKey, sessions] of Object.entries(weeks)) {
+    const byDay = new Map<number, Session[]>();
+    for (const s of sessions) byDay.set(s.day, [...(byDay.get(s.day) ?? []), s]);
+
+    for (const [day, list] of byDay) {
+      const dayStart = plannedAt(weekKey, { day, start: "00:00" });
+      if (dayStart >= todayEnd) continue; // dia futuro ainda não conta
+      if (list.every((s) => s.status === "done")) studied.add(dayKey(dayStart));
+    }
+  }
+
+  return {
+    total: state.sessions.length,
+    done: done.length,
+    early: early.length,
+    missed: missed.length,
+    days: studied.size,
+    streak: streakOf(state, now),
+  };
 }
 
 const DAY_MS = 86400000;
