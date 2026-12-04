@@ -85,6 +85,20 @@ CREATE TABLE IF NOT EXISTS premium_global_guard (
 );
 INSERT INTO premium_global_guard (id) VALUES (1) ON CONFLICT DO NOTHING;
 
+-- Histórico do chat da rotina. Uma linha por mensagem; apagado junto com o usuário.
+CREATE TABLE IF NOT EXISTS chat_messages (
+  seq              bigserial   PRIMARY KEY,               -- ordem das mensagens
+  id               text        NOT NULL,                  -- id gerado no app (uid())
+  user_id          uuid        NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  role             text        NOT NULL CHECK (role IN ('user', 'assistant')),
+  content          text        NOT NULL,
+  proposal         jsonb,                                 -- proposta sugerida pelo modelo (se houver)
+  proposal_status  text        CHECK (proposal_status IN ('open', 'applied', 'dismissed')),
+  created_at       timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (user_id, id)
+);
+CREATE INDEX IF NOT EXISTS chat_messages_user_idx ON chat_messages (user_id, seq DESC);
+
 -- Permissão de uso do chat (Gemini). Nega por padrão: o acesso é concedido a cada usuário.
 -- Funciona tanto em banco novo quanto em um que já tinha a tabela users.
 ALTER TABLE users ADD COLUMN IF NOT EXISTS llm_enabled boolean NOT NULL DEFAULT false;
