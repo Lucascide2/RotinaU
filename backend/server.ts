@@ -10,6 +10,7 @@ import { authRouter } from "./auth-routes";
 import { requireAuth } from "./require-auth";
 import { requireChatAccess } from "./require-chat-access";
 import { premiumRouter } from "./premium-routes";
+import { chatHistoryRouter } from "./chat-history";
 
 /* -------------------------------------------------------------------------- */
 /*                                Configuração                                */
@@ -237,6 +238,8 @@ app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
 });
 
 app.use("/api/premium", premiumRouter);
+
+app.use("/api/chat-history", requireAllowedOrigin, chatHistoryRouter);
 
 // Limpeza horária de refresh tokens expirados e tentativas de login antigas
 setInterval(() => cleanupExpired().catch(console.error), 60 * 60 * 1000).unref();
