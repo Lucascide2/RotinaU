@@ -2,13 +2,16 @@ import {
   PRIORITY_WEIGHT,
   SESSION_GAP,
   State,
+  allWeeks,
   buildSlots,
   conflictsWithGap,
   generate,
+  getKeptSessions,
   historyFor,
   mondayOf,
   plannedAt,
   shiftWeek,
+  toMin,
   toTime,
   uid,
   withSessionGaps,
@@ -20,6 +23,7 @@ import {
 } from "./rotina";
 
   import { apiFetch } from "../lib/auth";
+import { GENERATE_PROMPT } from "./llmPrompts";
   
   /* -------------------------------------------------------------------------- */
   /*                                Configuração                                */
@@ -148,6 +152,8 @@ import {
         else st.upcoming += 1;
       }
     }
+
+
   
     entries.sort((a, b) => (a.date + a.start).localeCompare(b.date + b.start));
     return { stats: Object.values(stats), entries };
@@ -157,26 +163,7 @@ import {
   /*                                   Prompt                                   */
   /* -------------------------------------------------------------------------- */
   
-  const SYSTEM_PROMPT = `Você é um planejador de rotinas de estudo. Receberá em JSON: a data/hora atual, as matérias (com prioridade/dificuldade), as estatísticas dos últimos e próximos 7 dias por matéria, o histórico de sessões e uma lista de horários livres ("slots").
-  Sua tarefa é decidir, para CADA slot, qual matéria estudar e se a sessão é de revisão.
-  
-  Regras:
-  1. Cubra todos os slots, exatamente uma vez cada. Use somente ids de matéria fornecidos.
-  2. Distribua o tempo proporcionalmente ao peso da prioridade (alta=3, media=2, baixa=1). Matérias de prioridade alta são as mais difíceis e merecem mais tempo.
-  3. Ajuste pelo histórico:
-     - Sessões "missed" ou "overdue" significam conteúdo NÃO estudado: compense dando mais slots a essa matéria, de preferência nos primeiros dias disponíveis, como estudo novo (review=false).
-     - Matérias com muitas sessões "done" recentemente podem receber menos tempo; matérias sem estudo há muitos dias devem subir de prioridade.
-     - Sessões "upcoming" já estão planejadas: considere-as como carga existente e não duplique a mesma matéria em excesso.
-  4. Revisões (review=true): use aproximadamente 20% dos slots (pelo menos 1 se houver 3 ou mais slots). Prefira marcar como revisão um slot com uma matéria diferente da matéria de uma sequência, ou slots mais ao final da semana. Revise apenas matérias que já foram estudadas (sessão "done" no histórico ou estudo agendado antes no próprio plano) e em um dia diferente do estudo mais recente dela. Priorize matérias de prioridade alta e estudadas há 1 a 3 dias.
-  5. Organização de cada dia (muito importante, a prática real exige foco):
-     - Agrupe slots consecutivos (adjacentes no tempo) da MESMA matéria em sequências de 2 a 4 slots, sendo que a sequência é quebrada caso o início do quarto slot seja em um tempo acumulado da sequência superior ou igual a 120 minutos.
-     - Nunca alterne matérias a cada slot (A, B, A, B é proibido). Cada troca de matéria deve ocorrer só depois de uma sequência completa.
-     - Não repita a mesma matéria em duas sequências separadas no mesmo dia, a menos que o dia tenha um valor igual ou maior do que 4 horas em slots disponíveis no dia.
-     - Distribua as matérias pelos dias da semana conforme o peso da prioridade (alta aparece em mais dias e com sequências maiores), em vez de colocar todas as matérias em todos os dias.
-     - Se um dia tiver apenas 1 ou 2 slots, use uma única matéria nele.
-  
-  Responda SOMENTE com um array JSON, sem texto extra e sem markdown, neste formato:
-  [{"slot":0,"subjectId":"<id>","review":false}]`;
+  const SYSTEM_PROMPT = GENERATE_PROMPT
   
   function buildUserPayload(
     now: Date,
@@ -198,7 +185,7 @@ import {
   /*                                Chamada à LLM                               */
   /* -------------------------------------------------------------------------- */
   
-  async function callLLM(endpoint: string, userContent: string, maxTokens: number, signal?: AbortSignal) {
+  async function  callLLM(endpoint: string, userContent: string, maxTokens: number, signal?: AbortSignal) {
     
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), LLM_TIMEOUT_MS);
@@ -233,18 +220,12 @@ import {
     }
   }
   
-  /** Extrai e valida o array. Retorna null se faltar qualquer slot ou houver ids inválidos. */
-  function parsePlan(text: string, slotCount: number, subjectIds: Set<string>): PlanItem[] | null {
-    const start = text.indexOf("[");
-    const end = text.lastIndexOf("]");
-    if (start < 0 || end <= start) return null;
-  
-    let raw: unknown;
-    try {
-      raw = JSON.parse(text.slice(start, end + 1));
-    } catch {
-      return null;
-    }
+  /** Valida o array já parseado. Retorna null se faltar qualquer slot ou houver ids inválidos. */
+  export function validatePlan(
+    raw: unknown,
+    slotCount: number,
+    subjectIds: Set<string>,
+  ): PlanItem[] | null {
     if (!Array.isArray(raw)) return null;
   
     const bySlot = new Map<number, PlanItem>();
@@ -260,6 +241,21 @@ import {
     return [...bySlot.values()].sort((a, b) => a.slot - b.slot);
   }
   
+  /** Extrai e valida o array a partir do texto do modelo (geração normal). */
+  export function parsePlan(
+    text: string,
+    slotCount: number,
+    subjectIds: Set<string>,
+  ): PlanItem[] | null {
+    const start = text.indexOf("[");
+    const end = text.lastIndexOf("]");
+    if (start < 0 || end <= start) return null;
+    try {
+      return validatePlan(JSON.parse(text.slice(start, end + 1)), slotCount, subjectIds);
+    } catch {
+      return null;
+    }
+  }
   /* -------------------------------------------------------------------------- */
   /*                                 Função principal                           */
   /* -------------------------------------------------------------------------- */
@@ -393,3 +389,148 @@ import {
       clearTimeout(timer);
     }
   }
+
+
+
+// ===============
+// Funções para o chat da LLM
+// ===============
+
+export function freeSlots(state: State, now: Date) {
+  const weekStart = mondayOf(now).toISOString();
+  const kept = getKeptSessions(state, weekStart, now);
+  const blocked = kept.map((s) => ({ day: s.day, start: toMin(s.start), end: toMin(s.end) }));
+
+  const slots = buildSlots(state.days, state.duration, blocked)
+    .filter((s) => !blocked.some((b) => conflictsWithGap(b, s)))
+    .filter((s) => plannedAt(weekStart, { day: s.day, start: toTime(s.start) }) > now)
+    .sort((a, b) => a.day - b.day || a.start - b.start);
+
+  // sessões da semana atual (para saber o que está planejado hoje em cada slot)
+  const current = state.weeks?.[weekStart] ?? (state.weekStart === weekStart ? state.sessions : []);
+
+  return { weekStart, kept, slots, current };
+}
+
+export type ChatProposal = {
+  summary: string;
+  plan: PlanItem[];
+  sig: string; // assinatura dos slots no momento da proposta
+  changes: { label: string; from: string; to: string }[];
+};
+
+const slotSig = (slots: Slot[]) => slots.map((s) => `${s.day}:${s.start}-${s.end}`).join("|");
+
+const sameSlot = (s: Session, sl: Slot) =>
+  s.day === sl.day && toMin(s.start) === sl.start && toMin(s.end) === sl.end;
+
+/** Contexto enviado ao modelo: o mesmo payload da geração + o que está planejado em cada slot. */
+export function buildChatContext(state: State, subjects: Subject[], now: Date) {
+  const { weekStart, slots, current } = freeSlots(state, now);
+  const { stats, entries } = summarizeHistory(historyFor(allWeeks(state), weekStart), subjects, now);
+  const pending = current.filter((s) => s.status === "pending");
+  const nameOf = (id?: string | null) =>
+    (id && (subjects.find((s) => s.id === id)?.name ?? state.subjectNames?.[id])) || null;
+
+
+  const slotPayload = slots.map((s, i) => {
+    const start = toTime(s.start);
+    const cur = pending.find((p) => sameSlot(p, s));
+    return {
+      slot: i,
+      date: ymd(plannedAt(weekStart, { day: s.day, start })),
+      weekday: WEEKDAYS[s.day] ?? String(s.day),
+      start,
+      end: toTime(s.end),
+      currentSubjectId: cur?.subjectId ?? null,
+      currentSubjectName: nameOf(cur?.subjectId),
+      currentReview: cur?.review ?? false,
+    };
+  });
+
+  const entriesNamed = entries.map((e: any) => ({ ...e, subjectName: nameOf(e.subjectId) }));
+  return buildUserPayload(now, subjects, stats, entriesNamed, slotPayload);
+}
+
+/** Valida o plano do modelo contra os slots reais e calcula o que muda. */
+export function toProposal(
+  raw: { summary: string; plan: unknown },
+  state: State,
+  subjects: Subject[],
+  now: Date,
+): ChatProposal | null {
+  const { slots, current } = freeSlots(state, now);
+  const plan = validatePlan(raw.plan, slots.length, new Set(subjects.map((s) => s.id)));
+  if (!plan) return null;
+
+  const name = (id?: string) => subjects.find((s) => s.id === id)?.name ?? "—";
+  const pending = current.filter((s) => s.status === "pending");
+  const changes: ChatProposal["changes"] = [];
+
+  for (const item of plan) {
+    const sl = slots[item.slot]!;
+    const cur = pending.find((p) => sameSlot(p, sl));
+    if (cur && cur.subjectId === item.subjectId && cur.review === item.review) continue;
+    changes.push({
+      label: `${WEEKDAYS[sl.day]} ${toTime(sl.start)}–${toTime(sl.end)}`,
+      from: cur ? name(cur.subjectId) + (cur.review ? " (revisão)" : "") : "(vazio)",
+      to: name(item.subjectId) + (item.review ? " (revisão)" : ""),
+    });
+  }
+  if (!changes.length) return null; // nada mudou: não vale propor
+
+  return { summary: raw.summary, plan, sig: slotSig(slots), changes };
+}
+
+/** Aplica a proposta, revalidando tudo contra o estado atual. */
+export function applyChatPlan(
+  state: State,
+  subjects: Subject[],
+  p: ChatProposal,
+  now = new Date(),
+): { ok: true; patch: Partial<State> } | { ok: false; error: string } {
+  const { weekStart, kept, slots, current } = freeSlots(state, now);
+
+  // a rotina mudou desde a proposta (sessão concluída, horário passou, etc.)
+  if (slotSig(slots) !== p.sig) return { ok: false, error: "A rotina mudou desde a sugestão." };
+
+  const ids = new Set(subjects.map((s) => s.id));
+  const plan = validatePlan(p.plan, slots.length, ids);
+  if (!plan) return { ok: false, error: "A sugestão ficou inválida." };
+
+  // revisão só vale para matéria já estudada (mesma garantia do generateWithLLM)
+  const { stats } = summarizeHistory(historyFor(allWeeks(state), weekStart), subjects, now);
+  const studied = new Set(stats.filter((s) => s.done > 0).map((s) => s.id));
+  for (const s of kept) if (s.status === "done") studied.add(s.subjectId);
+
+  const pending = current.filter((s) => s.status === "pending");
+
+  const fresh: Session[] = plan.map((item) => {
+    const sl = slots[item.slot]!;
+    const review = item.review && studied.has(item.subjectId);
+    if (!item.review) studied.add(item.subjectId);
+
+    // mantém o id quando nada mudou naquele slot (preserva rescheduledFrom etc.)
+    const cur = pending.find((x) => sameSlot(x, sl));
+    if (cur && cur.subjectId === item.subjectId && cur.review === review) return cur;
+
+    return {
+      id: uid(),
+      day: sl.day,
+      start: toTime(sl.start),
+      end: toTime(sl.end),
+      subjectId: item.subjectId,
+      review,
+      status: "pending",
+    };
+  });
+
+  const sessions = [...kept, ...fresh].sort(
+    (a, b) => a.day - b.day || toMin(a.start) - toMin(b.start),
+  );
+
+  return {
+    ok: true,
+    patch: { sessions, weeks: { ...(state.weeks ?? {}), [weekStart]: sessions }, weekStart },
+  };
+}

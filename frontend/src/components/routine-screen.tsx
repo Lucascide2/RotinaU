@@ -35,11 +35,15 @@ import { withAlpha } from "../theme/alpha";
 import { generateSafe } from "@/lib/rotina-ai";
 import { PremiumCrown } from "./primitives/premium-crown";
 import { logout } from "@/lib/auth";
+import { RoutineChat } from "./primitives/routine-chat";
+import { useAuth } from "./auth-context";
 
 type Props = { state: State; update: (p: Partial<State>) => void; now: Date };
 
 export function RoutineScreen({ state, update, now }: Props) {
   const [open, setOpen] = useState<string | null>(null);
+  const { premium, online } = useAuth();
+
   const [focusOff, setFocusOff] = useState(0); // dia selecionado, relativo a hoje
   const [calOpen, setCalOpen] = useState(false);
   const [calOff, setCalOff] = useState(0); // início da janela do calendário
@@ -138,6 +142,8 @@ const applyDuration = async (to: number) => {
     setCalOpen(false);
   };
 
+  const valid = state.subjects.filter((s) => s.name.trim());
+
   return (
     <Screen
       title={focusOff === 0 ? "Sua rotina — hoje" : `Sua rotina — ${DAY_NAMES[focusDay]?.toLowerCase()}`}
@@ -154,7 +160,14 @@ const applyDuration = async (to: number) => {
           </Pressable>
         </View>
       }
-      footer={<PrimaryButton onPress={() => update({ step: "availability" })}>Ajustar rotina</PrimaryButton>}
+      footer={
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+          <View style={{ flex: 1 }}>
+            <PrimaryButton onPress={() => update({ step: "availability" })}>Ajustar rotina</PrimaryButton>
+          </View>
+          {premium && online && <RoutineChat state={state} subjects={valid} update={update} />}
+        </View>
+      }
     >
       <CalendarModal
         visible={calOpen}

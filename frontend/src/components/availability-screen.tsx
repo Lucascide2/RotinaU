@@ -23,7 +23,7 @@ export function AvailabilityScreen({ state, update }: Props) {
     <Screen
       title="Sua disponibilidade"
       subtitle="Selecione os períodos em que você realmente consegue estudar."
-      onBack={() => update({ step: hasRoutine(state) ? "routine" : "intro" })}
+      onBack={hasRoutine(state) ? () => update({ step: "routine" }) : undefined}
       footer={
         <PrimaryButton disabled={!valid} onPress={() => update({ step: "subjects" })}>
           Continuar

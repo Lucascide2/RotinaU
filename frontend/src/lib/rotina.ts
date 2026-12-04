@@ -484,3 +484,5 @@ export function needsWeeks(state: State, now: Date): boolean {
 
 export const hasRoutine = (s: State) =>
   s.sessions.length > 0 || Object.values(s.weeks ?? {}).some((w) => w.length > 0);
+
+

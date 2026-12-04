@@ -39,6 +39,8 @@ frontend/example
 frontend/ios/
 frontend/android/
 
+comandos.txt
+
 # Backend
 
 backend/node_modules

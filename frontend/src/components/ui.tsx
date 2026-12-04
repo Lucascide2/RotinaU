@@ -1,5 +1,5 @@
 // components/ui.tsx
-import { type ReactNode } from "react";
+import { useRef, type ReactNode } from "react";
 import {
   KeyboardAvoidingView,
   Platform,
@@ -15,6 +15,9 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { LinearGradient } from "expo-linear-gradient";
 
 import { colors, fonts, gradients, radius } from "../theme/colors";
+
+import { BackHandler } from "react-native";
+import { useEffect } from "react";
 
 /** shadow-sm / shadow-md do Tailwind (iOS usa shadow*, Android usa elevation). */
 export const shadow = {
@@ -62,6 +65,8 @@ export function Page({ children, footer }: { children: ReactNode; footer?: React
   );
 }
 
+
+
 export function Screen({
   title,
   subtitle,
@@ -77,6 +82,21 @@ export function Screen({
   onBack?: () => void;
   action?: ReactNode;
 }) {
+
+  const backRef = useRef(onBack);
+  backRef.current = onBack;  
+
+  // Android: botão voltar físico
+  useEffect(() => {
+    if (Platform.OS !== "android" || !onBack) return;
+    const sub = BackHandler.addEventListener("hardwareBackPress", () => {
+      backRef.current?.();
+      return true;
+    });
+    return () => sub.remove();
+  }, [!!onBack]);
+
+
   return (
     <Page footer={footer}>
       {onBack ? (

@@ -1,5 +1,5 @@
 // components/subjects-screen.tsx
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 
 import { Card, PrimaryButton, Screen } from "./ui";
@@ -16,6 +16,14 @@ export function SubjectsScreen({ state, update }: Props) {
   const [editing, setEditing] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const locked = busy;
+
+    // dentro de SubjectsScreen, depois do useState do busy
+    useEffect(() => {
+      (globalThis as any).__backLocked = busy;
+      return () => {
+        (globalThis as any).__backLocked = false; // garante limpeza ao sair da tela
+      };
+    }, [busy]);
 
   const setSub = (id: string, p: Partial<State["subjects"][number]>) => {
     if (locked) return;

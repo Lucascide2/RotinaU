@@ -14,6 +14,7 @@ import { prepareWeeksLLM } from "@/lib/rotina-ai";
 import { useAuth } from "@/components/auth-context";
 import { LoginScreen } from "@/components/login-screen";
 import { RegisterScreen } from "@/components/register-screen"; // ajuste o caminho
+import { useWebBackSync } from "@/hooks/use-web-back-sync";
 
 const LEGACY_KEY = "rotinau-v1"; // chave antiga (única, sem usuário), usada só na migração
 
@@ -111,7 +112,11 @@ export default function Index() {
       if (!alive) return;
 
       // ⬇️ AQUI
-      if (prepared.step === "intro" && hasRoutine(prepared)) {
+      // if (prepared.step === "intro" && hasRoutine(prepared)) {
+      //   prepared = { ...prepared, step: "routine" };
+      // }
+
+      if (hasRoutine(prepared) && prepared.step !== "routine") {
         prepared = { ...prepared, step: "routine" };
       }
 
@@ -154,6 +159,28 @@ export default function Index() {
 
   // ---------- Renderização (nenhum hook abaixo desta linha) ----------
 
+  const step = state?.step === "intro" ? "availability" : state?.step;
+  const withRoutine = state ? hasRoutine(state) : false;
+  
+  const depth =
+    !state ? 0
+    : withRoutine
+      ? ({ routine: 0, availability: 1, subjects: 2 } as Record<string, number>)[step ?? "routine"] ?? 0
+      : ({ availability: 0, subjects: 1 } as Record<string, number>)[step ?? "availability"] ?? 0;
+  
+  const goBack = () => {
+    if ((globalThis as any).__backLocked) return;
+    setState((s) => {
+      if (!s) return s;
+      const cur = s.step === "intro" ? "availability" : s.step;
+      if (cur === "subjects") return prepareWeeks({ ...s, step: "availability" }, new Date());
+      if (cur === "availability" && hasRoutine(s)) return prepareWeeks({ ...s, step: "routine" }, new Date());
+      return s;
+    });
+  };
+  
+  useWebBackSync(depth, goBack);
+  
   if (!ready) return <Splash />;
 
   if (!isAuthenticated || !user) {

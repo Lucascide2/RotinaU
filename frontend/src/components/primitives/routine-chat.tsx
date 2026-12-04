@@ -1,0 +1,231 @@
+import { useRef, useState, useEffect } from "react";
+import {
+  ActivityIndicator, FlatList, KeyboardAvoidingView, Modal, Platform,
+  Pressable, StyleSheet, Text, TextInput, View,
+} from "react-native";
+import { Bot, Send, X } from "lucide-react-native";
+import { applyChatPlan, buildChatContext, toProposal, type ChatProposal } from "@/lib/rotina-ai";
+import { State, Subject, uid } from "@/lib/rotina";
+import { apiFetch } from "@/lib/auth";
+import { colors } from "@/theme/colors";
+import { askRoutineChat, ChatMsg } from "../../lib/chat-api";
+import { ArrowLeft } from "lucide-react-native";
+
+
+
+
+
+type Msg = {
+  id: string;
+  role: "user" | "assistant";
+  content: string;
+  proposal?: ChatProposal | null;
+  proposalStatus?: "open" | "applied" | "dismissed";
+};
+
+export function RoutineChat({
+  state, subjects, update,
+}: { state: State; subjects: Subject[]; update: (p: Partial<State>) => void }) {
+  const [open, setOpen] = useState(false);
+  const [msgs, setMsgs] = useState<Msg[]>([
+    { id: "hello", role: "assistant", content: "Oi! Posso tirar dúvidas sobre sua rotina ou sugerir trocas de matérias nos horários. O que você quer ajustar?" },
+  ]);
+  const [text, setText] = useState("");
+  const [busy, setBusy] = useState(false);
+  const listRef = useRef<FlatList<Msg>>(null);
+
+  const push = (m: Omit<Msg, "id">) => setMsgs((prev) => [...prev, { ...m, id: uid() }]);
+
+  const pushedRef = useRef(false);
+
+  useEffect(() => {
+    if (Platform.OS !== "web" || !open) return;
+  
+    window.history.pushState({ chat: true }, "");
+    pushedRef.current = true;
+  
+    const onPop = () => {
+      pushedRef.current = false; // o navegador já consumiu a entrada
+      setOpen(false);
+    };
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
+  }, [open]);
+  
+  const closeChat = () => {
+    if (Platform.OS === "web" && pushedRef.current) {
+      pushedRef.current = false;
+      window.history.back(); // remove a entrada criada ao abrir
+    }
+    setOpen(false);
+  };
+
+  async function send() {
+    const content = text.trim();
+    if (!content || busy) return;
+    setText("");
+    const history = [...msgs.filter((m) => m.id !== "hello"), { role: "user" as const, content }];
+    push({ role: "user", content });
+    setBusy(true);
+    try {
+      const r = await askRoutineChat(
+        history.map(({ role, content }) => ({ role, content })),
+        buildChatContext(state, subjects, new Date()), // sempre atualizado
+      );
+  
+      if (!r.ok) {
+        const msg =
+          r.reason === "forbidden" ? "O chat é um recurso premium."
+          : r.reason === "limit" ? "Você atingiu o limite diário de uso. Tente novamente amanhã."
+          : "Não consegui responder agora. Tente de novo em instantes.";
+        return push({ role: "assistant", content: msg });
+      }
+  
+      const proposal = r.proposal ? toProposal(r.proposal, state, subjects, new Date()) : null;
+      push({
+        role: "assistant",
+        content: r.reply,
+        proposal,
+        proposalStatus: proposal ? "open" : undefined,
+      });
+    } catch {
+      push({ role: "assistant", content: "Não consegui responder agora. Tente de novo em instantes." });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function setStatus(id: string, proposalStatus: Msg["proposalStatus"]) {
+    setMsgs((prev) => prev.map((m) => (m.id === id ? { ...m, proposalStatus } : m)));
+  }
+
+  function apply(m: Msg) {
+    const r = applyChatPlan(state, subjects, m.proposal!, new Date());
+    if (!r.ok) {
+      setStatus(m.id, "dismissed");
+      return push({ role: "assistant", content: `Não consegui aplicar: ${r.error} Quer que eu sugira outra opção?` });
+    }
+    update(r.patch);
+    setStatus(m.id, "applied");
+    push({ role: "assistant", content: "Pronto, rotina atualizada!" });
+  }
+
+  return (
+    <>
+      <Pressable style={styles.chatBtn} onPress={() => setOpen(true)} accessibilityLabel="Abrir chat da rotina">
+        <Bot size={22} color="#fff" />
+      </Pressable>
+
+      <Modal visible={open} animationType="slide" onRequestClose={closeChat}>
+        <KeyboardAvoidingView style={styles.screen} behavior={Platform.OS === "ios" ? "padding" : undefined}>
+        <View style={styles.header}>
+            <Pressable
+                onPress={closeChat}
+                hitSlop={8}
+                accessibilityLabel="Voltar"
+                style={styles.headerSide}
+            >
+                <ArrowLeft size={22} color={colors.foreground} />
+            </Pressable>
+            <Text style={styles.title}>Assistente da rotina</Text>
+            <View style={styles.headerSide} />
+        </View>
+
+          <FlatList
+            ref={listRef}
+            data={msgs}
+            keyExtractor={(m) => m.id}
+            contentContainerStyle={{ padding: 12, gap: 8 }}
+            onContentSizeChange={() => listRef.current?.scrollToEnd({ animated: true })}
+            renderItem={({ item: m }) => (
+              <View style={[styles.bubble, m.role === "user" ? styles.user : styles.bot]}>
+                <Text style={m.role === "user" ? styles.userText : styles.botText}>{m.content}</Text>
+
+                {m.proposal && (
+                  <View style={styles.proposal}>
+                    <Text style={styles.proposalTitle}>Mudança sugerida</Text>
+                    <Text style={styles.botText}>{m.proposal.summary}</Text>
+                    {m.proposal.changes.map((c, i) => (
+                      <Text key={i} style={styles.muted}>
+                        {c.label}: {c.from} → {c.to}
+                      </Text>
+                    ))}
+                    {m.proposalStatus === "open" ? (
+                      <View style={styles.row}>
+                        <Pressable style={[styles.btn, styles.btnPrimary]} onPress={() => apply(m)}>
+                          <Text style={styles.userText}>Aplicar</Text>
+                        </Pressable>
+                        <Pressable style={styles.btn} onPress={() => setStatus(m.id, "dismissed")}>
+                          <Text style={styles.botText}>Recusar</Text>
+                        </Pressable>
+                      </View>
+                    ) : (
+                      <Text style={styles.muted}>
+                        {m.proposalStatus === "applied" ? "Aplicada" : "Recusada"}
+                      </Text>
+                    )}
+                  </View>
+                )}
+              </View>
+            )}
+            ListFooterComponent={busy ? <ActivityIndicator style={{ margin: 8 }} /> : undefined}
+          />
+
+          <View style={styles.inputRow}>
+            <TextInput
+              style={styles.input}
+              value={text}
+              onChangeText={setText}
+              placeholder="Ex.: quero mais matemática nesta semana"
+              placeholderTextColor={colors.mutedForeground}
+              multiline
+            />
+            <Pressable
+              onPress={send}
+              disabled={busy || !text.trim()}
+              style={[styles.send, (busy || !text.trim()) && { opacity: 0.5 }]}
+            >
+              <Send size={18} color="#fff" />
+            </Pressable>
+          </View>
+        </KeyboardAvoidingView>
+      </Modal>
+    </>
+  );
+}
+
+const styles = StyleSheet.create({
+  fab: { right: 16, bottom: 24, width: 52, height: 52, borderRadius: 26, backgroundColor: colors.primary, alignItems: "center", justifyContent: "center", elevation: 4 },
+  chatBtn: {
+    width: 48,
+    height: 46,
+    borderRadius: 14,
+    backgroundColor: colors.warning,
+    alignItems: "center",
+    justifyContent: "center",
+  },  
+  screen: { flex: 1, backgroundColor: colors.background },
+  header: {
+    flexDirection: "row",
+    alignItems: "center",
+    padding: 16,
+    borderBottomWidth: 1,
+    borderBottomColor: colors.border,
+  },
+  headerSide: { width: 40, alignItems: "flex-start", justifyContent: "center" },
+  title: { flex: 1, textAlign: "center", fontSize: 17, fontWeight: "600", color: colors.foreground },
+  bubble: { maxWidth: "85%", padding: 10, borderRadius: 14, gap: 8 },
+  user: { alignSelf: "flex-end", backgroundColor: colors.primary },
+  bot: { alignSelf: "flex-start", backgroundColor: colors.card, borderWidth: 1, borderColor: colors.border },
+  userText: { color: "#fff" },
+  botText: { color: colors.foreground },
+  muted: { color: colors.mutedForeground, fontSize: 12 },
+  proposal: { borderTopWidth: 1, borderTopColor: colors.border, paddingTop: 8, gap: 6 },
+  proposalTitle: { fontWeight: "600", color: colors.foreground },
+  row: { flexDirection: "row", gap: 8 },
+  btn: { paddingVertical: 8, paddingHorizontal: 14, borderRadius: 10, borderWidth: 1, borderColor: colors.border },
+  btnPrimary: { backgroundColor: colors.primary, borderColor: colors.primary },
+  inputRow: { flexDirection: "row", alignItems: "flex-end", gap: 8, padding: 12, borderTopWidth: 1, borderTopColor: colors.border },
+  input: { flex: 1, maxHeight: 120, borderWidth: 1, borderColor: colors.border, borderRadius: 12, paddingHorizontal: 12, paddingVertical: 8, color: colors.foreground },
+  send: { width: 40, height: 40, borderRadius: 20, backgroundColor: colors.primary, alignItems: "center", justifyContent: "center" },
+});
