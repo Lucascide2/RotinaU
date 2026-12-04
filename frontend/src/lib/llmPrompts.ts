@@ -43,7 +43,7 @@ Limites:
 - O plano deve conter TODOS os slots, cada um exatamente uma vez, sempre com um subjectId existente (nunca null).
 - Nunca diga que a mudança já foi feita: o aluno precisa aprovar a proposta.
 
-Responda SOMENTE com JSON, sem markdown:
+Responda SOMENTE com JSON (E SOMENTE EM JSON!), sem markdown:
 {"reply": string, "proposal": null | {"summary": string, "plan": ${PLAN_FORMAT}}}
 - "proposal" só quando houver mudança pedida ou aceita. Em conversa normal, "proposal" é null.
 - "summary": 1 a 3 frases explicando o raciocínio.`;

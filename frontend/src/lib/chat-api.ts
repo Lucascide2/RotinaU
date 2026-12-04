@@ -69,7 +69,7 @@ export async function askRoutineChat(messages: ChatMsg[], context: unknown, sign
           signal: controller.signal,
           body: JSON.stringify({
             system: `${CHAT_PROMPT}\n\nCONTEXTO:\n${ctx}`,
-            messages: normalize(messages).slice(-12).map((m) => ({ role: m.role, content: m.content.slice(0, 2000) })),
+            messages: normalize(messages.slice(-12)).map((m) => ({ role: m.role, content: m.content.slice(0, 2000) })),
             max_tokens: 2000,
           }),
         });
