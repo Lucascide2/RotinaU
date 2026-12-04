@@ -81,9 +81,13 @@ export function RoutineChat({
           })),
         ]);
       })
-      .catch(() => {
-        loadedRef.current = false; // tenta de novo na próxima abertura
+      .catch((e) => {
+        console.warn("[chat] falha ao carregar histórico:", e);
+        loadedRef.current = false;
       });
+    //   .catch(() => {
+    //     loadedRef.current = false; // tenta de novo na próxima abertura
+    //   });
   }, [open]);
 
   const closeChat = () => {
