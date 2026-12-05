@@ -263,6 +263,11 @@ import { GENERATE_PROMPT } from "./llmPrompts";
       if (!bySlot.has(slot)) bySlot.set(slot, { slot, subjectId, review: review === true });
     }
   
+    // Apagar
+    console.log("slotCount", slotCount)
+    console.log("subjectsIds", subjectIds)
+    console.log("bySlotcount", bySlot.size)
+
     if (bySlot.size !== slotCount) return null;
     return [...bySlot.values()].sort((a, b) => a.slot - b.slot);
   }

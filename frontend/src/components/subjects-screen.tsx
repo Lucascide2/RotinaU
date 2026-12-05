@@ -3,7 +3,7 @@ import { useState, useEffect } from "react";
 import { Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 
 import { Card, PrimaryButton, Screen } from "./ui";
-import { PRIORITY_LABEL, allWeeks, buildSlots, generate, getKeptSessions, historyFor, mondayOf, replanFromToday, shiftWeek, toMin, uid, type Priority, type State } from "../lib/rotina";
+import { PRIORITY_LABEL, allWeeks, buildSlots, generate, getKeptFuture, getKeptSessions, historyFor, mondayOf, replanFromToday, shiftWeek, toMin, uid, type Priority, type State } from "../lib/rotina";
 import { colors, fonts, radius } from "../theme/colors";
 import { generateSafe, generateWithLLM } from "@/lib/rotina-ai";
 
@@ -73,17 +73,31 @@ export function SubjectsScreen({ state, update }: Props) {
         : { sessions: fresh, weeks: { [weekStart]: fresh }, weekStart };
   
       let weeks = patch.weeks;
-      if (!weeks[nextKey]) {
-        const { sessions: next } = await generateSafe({
-          days: state.days,
-          subjects: valid,
-          duration: state.duration,
-          weekStart: nextKey,
-          now,
-          history: historyFor(weeks, nextKey),
-        });
-        weeks = { ...weeks, [nextKey]: next };
-      }
+
+      // Sessões da próxima semana que o usuário já concluiu (adiantou): são preservadas.
+      const keptNext = getKeptFuture(weeks, nextKey);
+      const blockedNext = keptNext.map((s) => ({
+        day: s.day,
+        start: toMin(s.start),
+        end: toMin(s.end),
+      }));
+
+      const { sessions: next } = await generateSafe({
+        days: state.days,
+        subjects: valid,
+        duration: state.duration,
+        blocked: blockedNext,
+        weekStart: nextKey,
+        now,
+        history: historyFor(weeks, nextKey),
+      });
+
+      // Sempre regenera; as concluídas continuam e as novas preenchem os horários livres.
+
+      const merged = [...keptNext, ...next].sort(
+        (a, b) => a.day - b.day || toMin(a.start) - toMin(b.start),
+      );
+      weeks = { ...weeks, [nextKey]: merged };
   
       update({ step: "routine", dismissed: [], ...patch, weeks });
 

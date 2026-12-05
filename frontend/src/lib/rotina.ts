@@ -400,6 +400,10 @@ export function conflictsWithGap(
   return bStart < aEnd + SESSION_GAP && aStart < bEnd + SESSION_GAP;
 }
 
+export function getKeptFuture(weeks: Record<string, Session[]> | undefined, key: string): Session[] {
+  return (weeks?.[key] ?? []).filter((s) => s.status === "done");
+}
+
 export function getKeptSessions(state: State, current: string, now: Date): Session[] {
   const today = weekIndexOf(now);
   const old = state.weeks?.[current] ?? (state.weekStart === current ? state.sessions : []);
