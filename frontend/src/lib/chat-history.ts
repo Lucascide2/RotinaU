@@ -29,11 +29,15 @@ export async function saveChatMessages(
     proposalStatus?: string;
   }[],
 ): Promise<void> {
+
+
   const res = await apiFetch(LLM_ENDPOINT, {
     method: "POST",
     headers: JSON_HEADERS,
     body: JSON.stringify({ messages }),
   });
+
+
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
 }
 

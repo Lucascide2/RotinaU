@@ -404,6 +404,14 @@ export function getKeptSessions(state: State, current: string, now: Date): Sessi
   const today = weekIndexOf(now);
   const old = state.weeks?.[current] ?? (state.weekStart === current ? state.sessions : []);
 
+  // Apagar
+  console.log(old.filter(
+    (s) =>
+      s.day < today ||
+      s.status === "done" ||
+      (s.day === today && plannedAt(current, s) <= now),
+  ))
+
   return old.filter(
     (s) =>
       s.day < today ||

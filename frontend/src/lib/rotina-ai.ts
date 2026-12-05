@@ -1,5 +1,7 @@
 import {
+  PRIORITY_LABEL,
   PRIORITY_WEIGHT,
+  Priority,
   SESSION_GAP,
   State,
   allWeeks,
@@ -38,7 +40,7 @@ import { GENERATE_PROMPT } from "./llmPrompts";
   const HISTORY_WINDOW_DAYS = 7;
   const DAY_MS = 24 * 60 * 60 * 1000;
   
-  const WEEKDAYS = ["segunda", "terça", "quarta", "quinta", "sexta", "sábado", "domingo"];
+  export const WEEKDAYS = ["segunda", "terça", "quarta", "quinta", "sexta", "sábado", "domingo"];
   
   /* -------------------------------------------------------------------------- */
   /*                                    Tipos                                   */
@@ -96,7 +98,30 @@ import { GENERATE_PROMPT } from "./llmPrompts";
     review: boolean;
     situation: Situation;
   };
+
+  export type ConfigAction =
+  | { type: "set_day"; day: number; enabled?: boolean; start?: string; end?: string }
+  | { type: "add_subject"; name: string; priority: Priority }
+  | { type: "remove_subject"; id: string }
+  | { type: "update_subject"; id: string; name?: string; priority?: Priority };
+
   
+
+
+  /** Precisa recalcular sessões? (renomear/prioridade não mudam horários) */
+  const needsRedistribution = (actions: ConfigAction[]) => actions.some((a) => a.type !== "update_subject");  
+  
+  type SlotPayload = {
+    slot: number;
+    date: string;
+    weekday: string;
+    start: string;
+    end: string;
+    currentSubjectId?: string | null;
+    currentSubjectName?: string | null;
+    currentReview?: boolean;
+  };
+
   /**
    * Classifica cada sessão da janela [agora-7d, agora+7d]:
    * - done: concluída
@@ -169,8 +194,8 @@ import { GENERATE_PROMPT } from "./llmPrompts";
     now: Date,
     subjects: Subject[],
     stats: SubjectStats[],
-    entries: HistoryEntry[],
-    slots: { slot: number; date: string; weekday: string; start: string; end: string }[],
+    entries: (HistoryEntry & { subjectName?: string | null })[],
+    slots: SlotPayload[],
   ) {
     return JSON.stringify({
       now: { date: ymd(now), time: `${pad(now.getHours())}:${pad(now.getMinutes())}` },
@@ -210,6 +235,7 @@ import { GENERATE_PROMPT } from "./llmPrompts";
 
       if (!res.ok) throw new Error(`LLM HTTP ${res.status}`);
       const data = (await res.json()) as { content?: { type: string; text?: string }[] };
+
       return (data.content ?? [])
         .filter((b) => b.type === "text")
         .map((b) => b.text ?? "")
@@ -324,7 +350,7 @@ import { GENERATE_PROMPT } from "./llmPrompts";
           status: "pending",
         };
       });
-  
+
       return { sessions, source: "llm" };
     } catch (err) {
       if (signal?.aborted) throw err;
@@ -414,11 +440,13 @@ export function freeSlots(state: State, now: Date) {
 
 export type ChatProposal = {
   summary: string;
-  plan: PlanItem[];
-  sig: string; // assinatura dos slots no momento da proposta
+  plan: PlanItem[] | null;
+  actions: ConfigAction[];
+  sig: string; // plano: assinatura dos slots; ações: assinatura de dias + matérias
   changes: { label: string; from: string; to: string }[];
 };
 
+const configSig = (state: State) => JSON.stringify([state.days, state.subjects]);
 const slotSig = (slots: Slot[]) => slots.map((s) => `${s.day}:${s.start}-${s.end}`).join("|");
 
 const sameSlot = (s: Session, sl: Slot) =>
@@ -431,7 +459,6 @@ export function buildChatContext(state: State, subjects: Subject[], now: Date) {
   const pending = current.filter((s) => s.status === "pending");
   const nameOf = (id?: string | null) =>
     (id && (subjects.find((s) => s.id === id)?.name ?? state.subjectNames?.[id])) || null;
-
 
   const slotPayload = slots.map((s, i) => {
     const start = toTime(s.start);
@@ -449,23 +476,215 @@ export function buildChatContext(state: State, subjects: Subject[], now: Date) {
   });
 
   const entriesNamed = entries.map((e: any) => ({ ...e, subjectName: nameOf(e.subjectId) }));
-  return buildUserPayload(now, subjects, stats, entriesNamed, slotPayload);
+
+  const config = {
+    sessionDurationMin: state.duration,
+    days: state.days.map((d, i) => ({ day: i, weekday: WEEKDAYS[i], enabled: d.enabled, start: d.start, end: d.end })),
+    subjects: subjects.map((s) => ({ id: s.id, name: s.name, priority: s.priority })),
+  };
+
+  const base = buildUserPayload(now, subjects, stats, entriesNamed, slotPayload);
+  return `${typeof base === "string" ? base : JSON.stringify(base)}\n\nCONFIG:\n${JSON.stringify(config)}`;
+}
+
+const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/;
+const PRIOS = new Set(["baixa", "media", "alta"]);
+
+export function parseActions(raw: unknown): ConfigAction[] | null {
+  if (!Array.isArray(raw) || raw.length === 0 || raw.length > 20) return null;
+  const out: ConfigAction[] = [];
+  const daysSeen = new Set<number>();
+  const subjectsSeen = new Set<string>();
+
+  for (const a of raw) {
+    if (!a || typeof a !== "object") return null;
+    const x = a as Record<string, unknown>;
+
+    if (x.type === "set_day") {
+      if (typeof x.day !== "number" || !Number.isInteger(x.day) || x.day < 0 || x.day > 6) return null;
+      if (daysSeen.has(x.day)) return null;
+      daysSeen.add(x.day);
+      const act: Extract<ConfigAction, { type: "set_day" }> = { type: "set_day", day: x.day };
+      if (x.enabled !== undefined) {
+        if (typeof x.enabled !== "boolean") return null;
+        act.enabled = x.enabled;
+      }
+      for (const k of ["start", "end"] as const) {
+        if (x[k] !== undefined) {
+          if (typeof x[k] !== "string" || !HHMM.test(x[k] as string)) return null;
+          act[k] = x[k] as string;
+        }
+      }
+      if (act.enabled === undefined && !act.start && !act.end) return null;
+      out.push(act);
+    } else if (x.type === "add_subject") {
+      const name = typeof x.name === "string" ? x.name.trim() : "";
+      if (!name || name.length > 60 || !PRIOS.has(x.priority as string)) return null;
+      out.push({ type: "add_subject", name, priority: x.priority as Priority });
+    } else if (x.type === "remove_subject") {
+      if (typeof x.id !== "string" || !x.id) return null;
+      out.push({ type: "remove_subject", id: x.id });
+    } else if (x.type === "update_subject") {
+      if (typeof x.id !== "string" || !x.id || subjectsSeen.has(x.id)) return null;
+      subjectsSeen.add(x.id);
+      const act: Extract<ConfigAction, { type: "update_subject" }> = { type: "update_subject", id: x.id };
+      if (x.name !== undefined) {
+        const name = typeof x.name === "string" ? x.name.trim() : "";
+        if (!name || name.length > 60) return null;
+        act.name = name;
+      }
+      if (x.priority !== undefined) {
+        if (!PRIOS.has(x.priority as string)) return null;
+        act.priority = x.priority as Priority;
+      }
+      if (act.name === undefined && act.priority === undefined) return null;
+      out.push(act);
+    } else {
+      return null;
+    }
+  }
+  return out;
+}
+
+export function applyConfig(
+  state: State,
+  actions: ConfigAction[],
+): { ok: true; days: Day[]; subjects: Subject[] } | { ok: false; error: string } {
+  const days = state.days.map((d) => ({ ...d }));
+  let subs = state.subjects.map((s) => ({ ...s }));
+
+  for (const a of actions) {
+    if (a.type === "set_day") {
+      const d = days[a.day];
+      if (!d) return { ok: false, error: "Dia inválido." };
+      const nd = {
+        ...d,
+        ...(a.enabled !== undefined ? { enabled: a.enabled } : {}),
+        ...(a.start ? { start: a.start } : {}),
+        ...(a.end ? { end: a.end } : {}),
+      };
+      if (nd.enabled && toMin(nd.end) - toMin(nd.start) < 30) {
+        return { ok: false, error: "Cada dia ativo precisa de pelo menos 30 minutos." };
+      }
+      days[a.day] = nd;
+    } else if (a.type === "remove_subject") {
+      if (!subs.some((s) => s.id === a.id)) return { ok: false, error: "Disciplina não encontrada." };
+      subs = subs.filter((s) => s.id !== a.id);
+    } else if (a.type === "update_subject") {
+      const cur = subs.find((s) => s.id === a.id);
+      if (!cur) return { ok: false, error: "Disciplina não encontrada." };
+      if (
+        a.name &&
+        subs.some((s) => s.id !== a.id && s.name.trim().toLowerCase() === a.name!.toLowerCase())
+      ) {
+        return { ok: false, error: `A disciplina "${a.name}" já existe.` };
+      }
+      subs = subs.map((s) =>
+        s.id === a.id
+          ? { ...s, ...(a.name ? { name: a.name } : {}), ...(a.priority ? { priority: a.priority } : {}) }
+          : s,
+      );
+    } else {
+      if (subs.some((s) => s.name.trim().toLowerCase() === a.name.toLowerCase())) {
+        return { ok: false, error: `A disciplina "${a.name}" já existe.` };
+      }
+      subs.push({ id: uid(), name: a.name, priority: a.priority });
+    }
+  }
+
+  if (!days.some((d) => d.enabled && toMin(d.end) - toMin(d.start) >= 30)) {
+    return { ok: false, error: "Sobraria nenhum dia com tempo de estudo." };
+  }
+  if (!subs.some((s) => s.name.trim())) return { ok: false, error: "Sobraria nenhuma disciplina." };
+
+  return { ok: true, days, subjects: subs };
+}
+
+function describeActions(state: State, actions: ConfigAction[]) {
+  const subName = (id: string) => state.subjects.find((s) => s.id === id)?.name ?? "—";
+  const win = (d?: { enabled: boolean; start: string; end: string }) =>
+    d && d.enabled ? `${d.start}–${d.end}` : "desativado";
+  const changes: ChatProposal["changes"] = [];
+
+  for (const a of actions) {
+    if (a.type === "set_day") {
+      const cur = state.days[a.day];
+      const next = {
+        enabled: a.enabled ?? cur?.enabled ?? false,
+        start: a.start ?? cur?.start ?? "",
+        end: a.end ?? cur?.end ?? "",
+      };
+      changes.push({ label: WEEKDAYS[a.day] ?? String(a.day), from: win(cur), to: win(next) });
+    } else if (a.type === "update_subject") {
+      const cur = state.subjects.find((s) => s.id === a.id);
+      const parts: string[] = [];
+      if (a.name && a.name !== cur?.name) parts.push(`nome: ${cur?.name ?? "—"} → ${a.name}`);
+      if (a.priority && a.priority !== cur?.priority) {
+        parts.push(`dificuldade: ${cur ? PRIORITY_LABEL[cur.priority] : "—"} → ${PRIORITY_LABEL[a.priority]}`);
+      }
+      changes.push({
+        label: "Disciplina",
+        from: cur?.name ?? "—",
+        to: parts.join("; ") || "sem alteração",
+      });
+    } else if (a.type === "add_subject") { 
+      changes.push({ label: "Disciplina", from: "—", to: `${a.name} (${PRIORITY_LABEL[a.priority]})` });
+    } else {
+      changes.push({ label: "Disciplina", from: subName(a.id), to: "removida" });
+    }
+  }
+  if (needsRedistribution(actions)) {
+    changes.push({ label: "Sessões futuras", from: "atuais", to: "redistribuídas nos novos horários/matérias" });
+  }
+  return changes;
 }
 
 /** Valida o plano do modelo contra os slots reais e calcula o que muda. */
 export function toProposal(
-  raw: { summary: string; plan: unknown },
+  raw: { summary: string; plan?: unknown; actions?: unknown },
   state: State,
   subjects: Subject[],
   now: Date,
 ): ChatProposal | null {
-  const { slots, current } = freeSlots(state, now);
-  const plan = validatePlan(raw.plan, slots.length, new Set(subjects.map((s) => s.id)));
-  if (!plan) return null;
+  // 1) Ações de configuração (dias e disciplinas)
+  if (Array.isArray(raw.actions) && raw.actions.length > 0) {
+    const actions = parseActions(raw.actions);
+    if (!actions) { console.warn("[toProposal] parseActions rejeitou", raw.actions); return null; }
+    const cfg = applyConfig(state, actions);
+    if (!cfg.ok) { console.warn("[toProposal] applyConfig:", cfg.error); return null; }
+    if (JSON.stringify([cfg.days, cfg.subjects]) === configSig(state)) {
+      console.warn("[toProposal] nada mudaria"); return null;
+    }
+    return {
+      summary: raw.summary,
+      plan: null,
+      actions,
+      sig: configSig(state),
+      changes: describeActions(state, actions),
+    };
+  }
 
-  const name = (id?: string) => subjects.find((s) => s.id === id)?.name ?? "—";
+  // 2) Plano de slots (o caminho que você já tinha)
+  const { slots, current } = freeSlots(state, now);
+
+
+
+  // Apagar
+
+  console.log("Quantidade de slots livres", slots.length)
+  console.log("O raw plan durante o erro", raw.plan)
+
+
+  const plan = validatePlan(raw.plan, slots.length, new Set(subjects.map((s) => s.id)));
+  if (!plan) { console.warn("[toProposal] validatePlan rejeitou", raw.plan, "slots:", slots.length); return null; }
+
+
+  const name = (id?: string) => subjects.find((s) => s.id === id)?.name ?? state.subjectNames?.[id ?? ""] ?? "—";
   const pending = current.filter((s) => s.status === "pending");
   const changes: ChatProposal["changes"] = [];
+
+  // Apagar
+  console.log("O plan durante o erro", plan)
 
   for (const item of plan) {
     const sl = slots[item.slot]!;
@@ -477,9 +696,75 @@ export function toProposal(
       to: name(item.subjectId) + (item.review ? " (revisão)" : ""),
     });
   }
-  if (!changes.length) return null; // nada mudou: não vale propor
+  if (!changes.length) { console.warn("[toProposal] plano igual ao atual"); return null; }
 
-  return { summary: raw.summary, plan, sig: slotSig(slots), changes };
+
+  return { summary: raw.summary, plan, actions: [], sig: slotSig(slots), changes };
+}
+
+export async function applyChatProposal(
+  state: State,
+  subjects: Subject[],
+  p: ChatProposal,
+  now = new Date(),
+): Promise<{ ok: true; patch: Partial<State> } | { ok: false; error: string }> {
+  const actions = p.actions ?? []; // propostas antigas não têm o campo
+  if (actions.length === 0) return applyChatPlan(state, subjects, p, now); // caminho já existente
+
+  if (configSig(state) !== p.sig) return { ok: false, error: "Suas disciplinas ou horários mudaram desde a sugestão." };
+
+  const cfg = applyConfig(state, actions);
+  if (!cfg.ok) return cfg;
+
+  // <-- AQUI: a chamada de needsRedistribution
+  if (!needsRedistribution(actions)) {
+    return { ok: true, patch: { subjects: cfg.subjects } };
+  }
+
+
+  const { weekStart, kept, current } = freeSlots(state, now);
+  const newValid = cfg.subjects.filter((s) => s.name.trim());
+  const subjectIds = new Set(newValid.map((s) => s.id));
+
+  // sessões pendentes futuras que continuam válidas no novo cenário ficam como estão
+  const retained = current.filter((s) => {
+    if (kept.some((k) => k.id === s.id)) return false;
+    const d = cfg.days[s.day];
+    return (
+      !!d?.enabled &&
+      toMin(s.start) >= toMin(d.start) &&
+      toMin(s.end) <= toMin(d.end) &&
+      subjectIds.has(s.subjectId)
+    );
+  });
+
+  const blocked = [...kept, ...retained].map((s) => ({ day: s.day, start: toMin(s.start), end: toMin(s.end) }));
+
+  // os slots novos/liberados são preenchidos com as regras de sempre (LLM, com fallback)
+  const { sessions: fresh } = await generateSafe({
+    days: cfg.days,
+    subjects: newValid,
+    duration: state.duration,
+    blocked,
+    weekStart,
+    now,
+    after: now,
+    history: historyFor(allWeeks(state), weekStart),
+  });
+
+  const sessions = [...kept, ...retained, ...fresh].sort(
+    (a, b) => a.day - b.day || toMin(a.start) - toMin(b.start),
+  );
+
+  // semanas futuras sem nada concluído são descartadas: o prepareWeeks as recria com a nova config
+  const weeks = { ...(state.weeks ?? {}) };
+  for (const key of Object.keys(weeks)) {
+    if (new Date(key) <= new Date(weekStart)) continue;
+    if (!weeks[key]!.some((s) => s.status === "done")) delete weeks[key];
+  }
+  weeks[weekStart] = sessions;
+
+  return { ok: true, patch: { days: cfg.days, subjects: cfg.subjects, sessions, weeks, weekStart } };
 }
 
 /** Aplica a proposta, revalidando tudo contra o estado atual. */
@@ -495,6 +780,7 @@ export function applyChatPlan(
   if (slotSig(slots) !== p.sig) return { ok: false, error: "A rotina mudou desde a sugestão." };
 
   const ids = new Set(subjects.map((s) => s.id));
+  if (!p.plan) return { ok: false, error: "A sugestão ficou inválida." };
   const plan = validatePlan(p.plan, slots.length, ids);
   if (!plan) return { ok: false, error: "A sugestão ficou inválida." };
 

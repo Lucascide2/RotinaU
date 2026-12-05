@@ -3,7 +3,7 @@ import { CHAT_PROMPT } from "./llmPrompts";
 
 export type ChatMsg = { role: "user" | "assistant"; content: string };
 
-export type RawProposal = { summary: string; plan: unknown };
+export type RawProposal = { summary: string; plan?: unknown; actions?: unknown };
 
 /** Tira o JSON da resposta do modelo; se não vier JSON, trata como conversa normal. */
 export function parseChatReply(text: string): { reply: string; proposal: RawProposal | null } {
@@ -13,14 +13,15 @@ export function parseChatReply(text: string): { reply: string; proposal: RawProp
     if (start < 0 || end <= start) throw new Error("sem JSON");
     const j = JSON.parse(text.slice(start, end + 1));
     const reply = typeof j.reply === "string" && j.reply ? j.reply : "Ok.";
+    // dentro de parseChatReply, no lugar da validação da proposta:
     const p = j.proposal;
     const proposal =
-      p && typeof p.summary === "string" && Array.isArray(p.plan)
-        ? { summary: p.summary, plan: p.plan }
+      p && typeof p.summary === "string" && (Array.isArray(p.plan) || Array.isArray(p.actions))
+        ? { summary: p.summary, plan: p.plan, actions: p.actions }
         : null;
     return { reply, proposal };
   } catch {
-    return { reply: text.slice(0, 2000) || "Ok.", proposal: null };
+    return { reply: text.slice(0, 3000) || "Ok.", proposal: null };
   }
 }
 
@@ -70,7 +71,7 @@ export async function askRoutineChat(messages: ChatMsg[], context: unknown, sign
           body: JSON.stringify({
             system: `${CHAT_PROMPT}\n\nCONTEXTO:\n${ctx}`,
             messages: normalize(messages.slice(-12)).map((m) => ({ role: m.role, content: m.content.slice(0, 2000) })),
-            max_tokens: 2000,
+            max_tokens: 3000,
           }),
         });
       

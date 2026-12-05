@@ -86,6 +86,16 @@ export function SubjectsScreen({ state, update }: Props) {
       }
   
       update({ step: "routine", dismissed: [], ...patch, weeks });
+
+      // Apagar
+
+      console.log("[gen] semanas", {
+        weekStart,
+        nextKey,
+        contagem: Object.fromEntries(Object.entries(weeks).map(([k, v]) => [k, v.length])),
+        diasAtual: [...new Set((weeks[weekStart] ?? []).map((s) => s.day))].sort(),
+        diasProxima: [...new Set((weeks[nextKey] ?? []).map((s) => s.day))].sort(),
+      });
     } finally {
       setBusy(false);
     }

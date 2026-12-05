@@ -3,7 +3,7 @@ import {
   ActivityIndicator, FlatList, KeyboardAvoidingView, Modal, Platform,
   Pressable, StyleSheet, Text, TextInput, View,
 } from "react-native";
-import { applyChatPlan, buildChatContext, toProposal, type ChatProposal } from "@/lib/rotina-ai";
+import { applyChatPlan, applyChatProposal, buildChatContext, toProposal, type ChatProposal } from "@/lib/rotina-ai";
 import { State, Subject, uid } from "@/lib/rotina";
 import { apiFetch } from "@/lib/auth";
 import { colors } from "@/theme/colors";
@@ -39,6 +39,10 @@ export function RoutineChat({
   const listRef = useRef<FlatList<Msg>>(null);
   const loadedRef = useRef(false);
 
+  const [applying, setApplying] = useState(false);
+
+
+
   const push = (m: Omit<Msg, "id">): Msg => {
     const msg = { ...m, id: uid() };
     setMsgs((prev) => [...prev, msg]);
@@ -50,15 +54,21 @@ export function RoutineChat({
   useEffect(() => {
     if (Platform.OS !== "web" || !open) return;
   
-    window.history.pushState({ chat: true }, "");
-    pushedRef.current = true;
+    (window as any).__chatOpen = true;
+    if (!pushedRef.current) {
+      window.history.pushState({ chat: true }, "");
+      pushedRef.current = true; // evita empilhar duas vezes no Strict Mode
+    }
   
     const onPop = () => {
-      pushedRef.current = false; // o navegador já consumiu a entrada
+      pushedRef.current = false;
       setOpen(false);
     };
     window.addEventListener("popstate", onPop);
-    return () => window.removeEventListener("popstate", onPop);
+    return () => {
+      window.removeEventListener("popstate", onPop);
+      (window as any).__chatOpen = false;
+    };
   }, [open]);
   
 
@@ -69,25 +79,29 @@ export function RoutineChat({
     loadChatHistory()
       .then((stored) => {
         if (!stored.length) return;
-        setMsgs([
-          HELLO,
-          ...stored.map((m): Msg => ({
-            id: m.id,
-            role: m.role,
-            content: m.content,
-            proposal: m.proposal,
-            // proposta que ficou aberta em outra sessão está velha: os slots já mudaram
-            proposalStatus: m.proposal ? (m.proposalStatus === "open" ? "expired" : (m.proposalStatus ?? undefined)) : undefined,
-          })),
-        ]);
+  
+        const loaded = stored.map((m): Msg => ({
+          id: m.id,
+          role: m.role,
+          content: m.content,
+          proposal: m.proposal,
+          // proposta que ficou aberta em outra sessão está velha: os slots já mudaram
+          proposalStatus: m.proposal
+            ? (m.proposalStatus === "open" ? "expired" : (m.proposalStatus ?? undefined))
+            : undefined,
+        }));
+  
+        setMsgs((prev) => {
+          const ids = new Set(loaded.map((m) => m.id));
+          // mensagens enviadas enquanto o histórico carregava continuam na tela
+          const fresh = prev.filter((m) => m.id !== "hello" && !ids.has(m.id));
+          return [HELLO, ...loaded, ...fresh];
+        });
       })
       .catch((e) => {
         console.warn("[chat] falha ao carregar histórico:", e);
         loadedRef.current = false;
       });
-    //   .catch(() => {
-    //     loadedRef.current = false; // tenta de novo na próxima abertura
-    //   });
   }, [open]);
 
   const closeChat = () => {
@@ -119,14 +133,22 @@ export function RoutineChat({
         push({ role: "assistant", content: msg });
         return;
       }
-  
+
+      if (r.proposal) console.log("[proposal raw]", JSON.stringify(r.proposal));
       const proposal = r.proposal ? toProposal(r.proposal, state, subjects, new Date()) : null;
+      console.log("[Proposal]", proposal)
+
       const botMsg = push({
         role: "assistant",
-        content: r.reply,
+        content:
+          r.proposal && !proposal
+            ? `${r.reply}\n\n(Não consegui montar uma sugestão aplicável com esse pedido. Tente reformular.)`
+            : r.reply,
         proposal,
         proposalStatus: proposal ? "open" : undefined,
       });
+
+      console.log("[Reply]", r.reply)
   
       // persiste a troca; falha de gravação não atrapalha a conversa
       saveChatMessages(
@@ -150,15 +172,24 @@ export function RoutineChat({
     updateProposalStatus(id, proposalStatus).catch(() => {});
   }
 
-  function apply(m: Msg) {
-    const r = applyChatPlan(state, subjects, m.proposal!, new Date());
-    if (!r.ok) {
-      setStatus(m.id, "dismissed");
-      return push({ role: "assistant", content: `Não consegui aplicar: ${r.error} Quer que eu sugira outra opção?` });
+  async function apply(m: Msg) {
+    if (applying) return;
+    setApplying(true);
+    try {
+      const r = await applyChatProposal(state, subjects, m.proposal!, new Date());
+      if (!r.ok) {
+        setStatus(m.id, "dismissed");
+        push({ role: "assistant", content: `Não consegui aplicar: ${r.error} Quer que eu sugira outra opção?` });
+        return;
+      }
+      update(r.patch);
+      setStatus(m.id, "applied");
+      push({ role: "assistant", content: "Pronto, rotina atualizada!" });
+    } catch {
+      push({ role: "assistant", content: "Não consegui aplicar agora. Tente de novo." });
+    } finally {
+      setApplying(false);
     }
-    update(r.patch);
-    setStatus(m.id, "applied");
-    push({ role: "assistant", content: "Pronto, rotina atualizada!" });
   }
 
   async function clearChat() {
@@ -195,6 +226,7 @@ export function RoutineChat({
           <FlatList
             ref={listRef}
             data={msgs}
+            extraData={applying}
             keyExtractor={(m) => m.id}
             contentContainerStyle={{ padding: 12, gap: 8 }}
             onContentSizeChange={() => listRef.current?.scrollToEnd({ animated: true })}
@@ -211,16 +243,24 @@ export function RoutineChat({
                         {c.label}: {c.from} → {c.to}
                       </Text>
                     ))}
-                    {m.proposalStatus === "open" ? (
-                      <View style={styles.row}>
-                        <Pressable style={[styles.btn, styles.btnPrimary]} onPress={() => apply(m)}>
-                          <Text style={styles.userText}>Aplicar</Text>
-                        </Pressable>
-                        <Pressable style={styles.btn} onPress={() => setStatus(m.id, "dismissed")}>
-                          <Text style={styles.botText}>Recusar</Text>
-                        </Pressable>
-                      </View>
-                    ) : (
+                        {m.proposalStatus === "open" ? (
+                          <View style={styles.row}>
+                            <Pressable
+                              style={[styles.btn, styles.btnPrimary, applying && { opacity: 0.5 }]}
+                              disabled={applying}
+                              onPress={() => apply(m)}
+                            >
+                              <Text style={styles.userText}>{applying ? "Aplicando…" : "Aplicar"}</Text>
+                            </Pressable>
+                            <Pressable
+                              style={[styles.btn, applying && { opacity: 0.5 }]}
+                              disabled={applying}
+                              onPress={() => setStatus(m.id, "dismissed")}
+                            >
+                              <Text style={styles.botText}>Recusar</Text>
+                            </Pressable>
+                          </View>
+                        ) : (
                         <Text style={styles.muted}>
                         {m.proposalStatus === "applied" ? "Aplicada"
                             : m.proposalStatus === "expired" ? "Expirada"
@@ -258,7 +298,6 @@ export function RoutineChat({
 }
 
 const styles = StyleSheet.create({
-  fab: { right: 16, bottom: 24, width: 52, height: 52, borderRadius: 26, backgroundColor: colors.primary, alignItems: "center", justifyContent: "center", elevation: 4 },
   chatBtn: {
     width: 48,
     height: 46,
