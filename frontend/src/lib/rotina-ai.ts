@@ -283,11 +283,6 @@ const fill = (o: GenerateOptions): Promise<GenerateResult> =>
       if (!bySlot.has(slot)) bySlot.set(slot, { slot, subjectId, review: review === true });
     }
   
-    // Apagar
-    console.log("slotCount", slotCount)
-    console.log("subjectsIds", subjectIds)
-    console.log("bySlotcount", bySlot.size)
-
     if (bySlot.size !== slotCount) return null;
     return [...bySlot.values()].sort((a, b) => a.slot - b.slot);
   }
@@ -709,8 +704,6 @@ function describeActions(state: State, actions: ConfigAction[]) {
 }
 
 function checkPlanIndexes(plan: { slot: number }[], n: number): boolean {
-  // Apagar
-  console.log("[Tamanhos divergentes do plano ao slot]", plan.length, "|", n)
 
   if (plan.length !== n) return false;
   const seen = new Set<number>();

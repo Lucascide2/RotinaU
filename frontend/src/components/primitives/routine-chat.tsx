@@ -11,7 +11,6 @@ import { askRoutineChat, ChatMsg } from "../../lib/chat-api";
 import { ArrowLeft, Bot, Send, Trash2 } from "lucide-react-native";
 
 import { clearChatHistory, loadChatHistory, saveChatMessages, updateProposalStatus } from "@/lib/chat-history";
-import { freeSlots } from "@/lib/rotina-ai copy";
 
 const HELLO: Msg = {
   id: "hello",
@@ -139,10 +138,7 @@ export function RoutineChat({
         return;
       }
 
-      if (r.proposal) console.log("[proposal raw]", JSON.stringify(r.proposal));
       const proposal = r.proposal ? toProposal(r.proposal, state, subjects, new Date()) : null;
-      console.log("[Proposal]", proposal)
-
       const botMsg = push({
         role: "assistant",
         content:
@@ -152,8 +148,6 @@ export function RoutineChat({
         proposal,
         proposalStatus: proposal ? "open" : undefined,
       });
-
-      console.log("[Reply]", r.reply)
   
       // persiste a troca; falha de gravação não atrapalha a conversa
       saveChatMessages(

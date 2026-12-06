@@ -20,10 +20,6 @@ export function parseChatReply(text: string): { reply: string; proposal: RawProp
       p && typeof p.summary === "string" && (Array.isArray(p.plan) || Array.isArray(p.actions))
         ? { summary: p.summary, plan: p.plan, actions: p.actions }
         : null;
-
-    // Apagar
-    console.log("[Reply]", reply)
-    console.log("[Proposal]", proposal)
     
     return { reply, proposal };
   } catch {
