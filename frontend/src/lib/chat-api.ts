@@ -14,11 +14,17 @@ export function parseChatReply(text: string): { reply: string; proposal: RawProp
     const j = JSON.parse(text.slice(start, end + 1));
     const reply = typeof j.reply === "string" && j.reply ? j.reply : "Ok.";
     // dentro de parseChatReply, no lugar da validação da proposta:
-    const p = j.proposal;
+    const p = j.proposal; 
+
     const proposal =
       p && typeof p.summary === "string" && (Array.isArray(p.plan) || Array.isArray(p.actions))
         ? { summary: p.summary, plan: p.plan, actions: p.actions }
         : null;
+
+    // Apagar
+    console.log("[Reply]", reply)
+    console.log("[Proposal]", proposal)
+    
     return { reply, proposal };
   } catch {
     return { reply: text.slice(0, 3000) || "Ok.", proposal: null };
@@ -50,7 +56,7 @@ export type ChatResult =
   | { ok: false; reason: "forbidden" | "limit" | "error" };
 
 
-export async function askRoutineChat(messages: ChatMsg[], context: unknown, signal?: AbortSignal): Promise<
+export async function askRoutineChat(messages: ChatMsg[], context: unknown, slotCount: number, signal?: AbortSignal): Promise<
 | { ok: true; reply: string; proposal: RawProposal | null }
 | { ok: false; reason: "forbidden" | "limit" | "error" }
 > {
@@ -71,7 +77,7 @@ export async function askRoutineChat(messages: ChatMsg[], context: unknown, sign
           body: JSON.stringify({
             system: `${CHAT_PROMPT}\n\nCONTEXTO:\n${ctx}`,
             messages: normalize(messages.slice(-12)).map((m) => ({ role: m.role, content: m.content.slice(0, 2000) })),
-            max_tokens: 3000,
+            max_tokens: Math.min(8000, 800 + slotCount * 40),
           }),
         });
       

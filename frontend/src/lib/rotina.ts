@@ -130,6 +130,7 @@ export function defaultState(): State {
 }
 
 export type Slot = { day: number; start: number; end: number };
+export type SlotWithWeek = Slot & { weekKey: string };
 
 export const SESSION_GAP = 5;
 
@@ -496,5 +497,4 @@ export function needsWeeks(state: State, now: Date): boolean {
 
 export const hasRoutine = (s: State) =>
   s.sessions.length > 0 || Object.values(s.weeks ?? {}).some((w) => w.length > 0);
-
 

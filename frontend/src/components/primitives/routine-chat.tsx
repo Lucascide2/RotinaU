@@ -3,7 +3,7 @@ import {
   ActivityIndicator, FlatList, KeyboardAvoidingView, Modal, Platform,
   Pressable, StyleSheet, Text, TextInput, View,
 } from "react-native";
-import { applyChatPlan, applyChatProposal, buildChatContext, toProposal, type ChatProposal } from "@/lib/rotina-ai";
+import { applyChatProposal, buildChatContext, freeSlotsTwoWeeks, toProposal, type ChatProposal } from "@/lib/rotina-ai";
 import { State, Subject, uid } from "@/lib/rotina";
 import { apiFetch } from "@/lib/auth";
 import { colors } from "@/theme/colors";
@@ -11,6 +11,7 @@ import { askRoutineChat, ChatMsg } from "../../lib/chat-api";
 import { ArrowLeft, Bot, Send, Trash2 } from "lucide-react-native";
 
 import { clearChatHistory, loadChatHistory, saveChatMessages, updateProposalStatus } from "@/lib/chat-history";
+import { freeSlots } from "@/lib/rotina-ai copy";
 
 const HELLO: Msg = {
   id: "hello",
@@ -120,9 +121,13 @@ export function RoutineChat({
     const userMsg = push({ role: "user", content });
     setBusy(true);
     try {
+      const now = new Date();
+      const { slots } = freeSlotsTwoWeeks(state, now);
+
       const r = await askRoutineChat(
         history.map(({ role, content }) => ({ role, content })),
         buildChatContext(state, subjects, new Date()),
+        slots.length
       );
   
       if (!r.ok) {

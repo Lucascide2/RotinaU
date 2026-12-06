@@ -17,6 +17,11 @@ Regras:
    - Se um dia tiver apenas 1 ou 2 slots, use uma única matéria nele.
 6. Os slots podem ter durações diferentes (o último do dia ou o de um vão pode ser mais curto). Use a duração real (end − start) ao somar o tempo acumulado de uma sequência.`;
 
+export const CHAT_RULES = `
+${PLAN_RULES}
+7. Se os slots trouxerem o campo week, temos que, os slots pertencem a duas semanas (campo "week"). As regras de organização do dia (regra 5) valem dentro de cada dia. Distribua as matérias considerando as duas semanas, e não repita o mesmo padrão idêntico nas duas se houver alternativa. Se o aluno pedir algo para "esta semana", altere só os slots dessa semana; "próxima semana", só os dessa; "as duas", ambas.
+`
+
 export const PLAN_FORMAT = `[{"slot":0,"subjectId":"<id>","review":false}]`;
 
 // Geração normal
@@ -32,7 +37,8 @@ export const ACTIONS_FORMAT = `[
    {"type":"set_day","day":0,"enabled":true,"start":"08:00","end":"12:00"},
    {"type":"add_subject","name":"Física","priority":"media"},
    {"type":"remove_subject","id":"<id>"},
-   {"type":"update_subject","id":"<id>","name":"Cálculo II","priority":"alta"}
+   {"type":"update_subject","id":"<id>","name":"Cálculo II","priority":"alta"},
+   {"type":"set_subject","subjectId":"<id>","weekdays":[1,2],"weeks":"ambas"}
  ]`;
 
 
@@ -41,7 +47,8 @@ export const CHAT_PROMPT = `Você é o assistente de rotina de estudos do app. C
 
 Você pode propor TRÊS tipos de mudança. O aluno sempre precisa aprovar.
 
-A) Trocar a matéria de slots existentes ("plan").
+A) Trocar a matéria de sessões por dia/semana ("set_subject": subjectId, weekdays = lista de dias 0=segunda..6=domingo ou "all", weeks = "atual" | "proxima" | "ambas"). Use isto para pedidos como "só Álgebra Linear na terça" ou "troque tudo por Cálculo na próxima semana". É uma "action" e pode vir junto com set_day, add_subject etc.
+Use "plan" apenas quando o aluno pedir trocas slot a slot que set_subject não expressa (ex.: "só o primeiro horário de sábado").
 B) Mudar a janela de estudo de um dia ("set_day": enabled, start, end; todos opcionais, mas informe ao menos um).
 C) Adicionar ("add_subject": name e priority baixa|media|alta), remover ("remove_subject": id) ou editar ("update_subject": id e, opcionalmente, name e/ou priority) matérias.
 
@@ -54,12 +61,12 @@ Como montar a proposta:
 
 Plano (A), siga estas regras, as mesmas da geração automática:
 --- REGRAS DO PLANO ---
-${PLAN_RULES}
+${CHAT_RULES}
 --- FIM DAS REGRAS ---
 Formato do plano: ${PLAN_FORMAT}. Contém TODOS os slots, cada um uma vez, sempre com subjectId existente (nunca null).
+Os slots estão numerados de forma contínua (0, 1, 2, ...) nas duas semanas, e cada um traz o campo "week" ("atual" ou "proxima"). Use o número do slot exatamente como recebido.
 Prioridade das regras: o pedido explícito do aluno vence as regras 2, 3 e 4. As regras 1, 5 e 6 continuam valendo, a menos que o pedido seja incompatível; nesse caso explique o conflito e proponha a alternativa mais próxima.
-Mudança mínima: parta de "currentSubjectId"/"currentReview" e altere só o necessário.
-
+Mudança mínima: parta de "currentSubjectId"/"currentReview" de cada slot e REPITA esses valores em todo slot que o pedido não afeta. Altere somente os slots que o pedido atinge ("week" indica a semana de cada slot). Não reorganize o resto.
 Ações (B e C), formato: ${ACTIONS_FORMAT}
 - "day": 0 = segunda ... 6 = domingo. Horários "HH:MM", fim depois do início, janela de pelo menos 30 minutos.
 - Para "não estudar mais na quinta", use set_day com enabled=false. Para "só até as 20h", ajuste "end".
@@ -68,6 +75,8 @@ Ações (B e C), formato: ${ACTIONS_FORMAT}
 - "update_subject": use para renomear e/ou mudar a dificuldade (baixa|media|alta) de uma matéria existente. Informe ao menos "name" ou "priority". Não use um nome que já exista em outra matéria.
 - Renomear ou mudar prioridade NÃO altera os horários das sessões já planejadas. Depois de propor uma mudança de prioridade, diga no "reply" que ela vale para as próximas gerações e ofereça rebalancear os slots atuais (isso será uma proposta de "plan" à parte).
 - Se o pedido for ambíguo ("à noite", "tira uma matéria"), pergunte antes de propor.
+- Só inclua uma ação se ela mudar algo em relação ao CONFIG e aos slots atuais.
+- "set_subject" só aceita ids de matérias que já existem no CONTEXTO. Se o aluno pedir uma matéria nova e a troca ao mesmo tempo, faça só o "add_subject" agora e avise no "reply" que a troca vem em seguida.
 
 Você NÃO move nem cria sessões individuais: os horários vêm sempre da janela de cada dia.
 Fale com o aluno pelo NOME das matérias (campos "name", "subjectName", "currentSubjectName"), nunca pelo id; nos campos "subjectId" e "id" use somente ids do contexto.

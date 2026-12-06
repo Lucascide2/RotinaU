@@ -3,7 +3,7 @@ import {
   ActivityIndicator, FlatList, KeyboardAvoidingView, Modal, Platform,
   Pressable, StyleSheet, Text, TextInput, View,
 } from "react-native";
-import { applyChatPlan, applyChatProposal, buildChatContext, toProposal, type ChatProposal } from "@/lib/rotina-ai";
+import {applyChatProposal, buildChatContext, toProposal, type ChatProposal } from "@/lib/rotina-ai";
 import { State, Subject, uid } from "@/lib/rotina";
 import { apiFetch } from "@/lib/auth";
 import { colors } from "@/theme/colors";
@@ -123,6 +123,7 @@ export function RoutineChat({
       const r = await askRoutineChat(
         history.map(({ role, content }) => ({ role, content })),
         buildChatContext(state, subjects, new Date()),
+        123
       );
   
       if (!r.ok) {

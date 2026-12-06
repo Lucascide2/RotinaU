@@ -3,6 +3,7 @@ import {
   PRIORITY_WEIGHT,
   Priority,
   SESSION_GAP,
+  SlotWithWeek,
   State,
   allWeeks,
   buildSlots,
@@ -26,7 +27,17 @@ import {
 
   import { apiFetch } from "../lib/auth";
 import { GENERATE_PROMPT } from "./llmPrompts";
-  
+
+const FILL_WITH_LLM = true; // false = generate determinístico, sem chamar a LLM
+
+const fill = (o: GenerateOptions): Promise<GenerateResult> =>
+  FILL_WITH_LLM
+    ? generateSafe(o)
+    : Promise.resolve({
+        sessions: generate(o.days, o.subjects, o.duration, o.blocked, o.after, o.weekStart),
+        source: "fallback" as const,
+      });
+
   /* -------------------------------------------------------------------------- */
   /*                                Configuração                                */
   /* -------------------------------------------------------------------------- */
@@ -99,12 +110,20 @@ import { GENERATE_PROMPT } from "./llmPrompts";
     situation: Situation;
   };
 
+  export type SetSubjectAction = {
+    type: "set_subject";
+    subjectId: string;
+    weekdays: number[] | "all"; // 0 = segunda ... 6 = domingo
+    weeks: "atual" | "proxima" | "ambas";
+  };
+  
+
   export type ConfigAction =
   | { type: "set_day"; day: number; enabled?: boolean; start?: string; end?: string }
   | { type: "add_subject"; name: string; priority: Priority }
   | { type: "remove_subject"; id: string }
-  | { type: "update_subject"; id: string; name?: string; priority?: Priority };
-
+  | { type: "update_subject"; id: string; name?: string; priority?: Priority }
+  | SetSubjectAction;
   
 
 
@@ -113,6 +132,7 @@ import { GENERATE_PROMPT } from "./llmPrompts";
   
   type SlotPayload = {
     slot: number;
+    week?: "atual" | "proxima";
     date: string;
     weekday: string;
     start: string;
@@ -307,9 +327,10 @@ import { GENERATE_PROMPT } from "./llmPrompts";
     });
   
     // 1) Slots livres: continua a partir do fim real do último slot existente no dia (t.end + SESSION_GAP)
-    let slots = buildSlots(days, duration, blocked).filter(
-      (s) => !blocked.some((b) => conflictsWithGap(b, s)),
-    );
+    let slots: SlotWithWeek[] = buildSlots(days, duration, blocked)
+      .filter((s) => !blocked.some((b) => conflictsWithGap(b, s)))
+      .map((s) => ({ ...s, weekKey: weekStart }));
+
     if (after) slots = slots.filter((s) => plannedAt(weekStart, { day: s.day, start: toTime(s.start) }) > after);
     slots = [...slots].sort((a, b) => a.day - b.day || a.start - b.start);
   
@@ -324,7 +345,7 @@ import { GENERATE_PROMPT } from "./llmPrompts";
         const start = toTime(s.start);
         return {
           slot: i,
-          date: ymd(plannedAt(weekStart, { day: s.day, start })),
+          date: ymd(plannedAt(s.weekKey, { day: s.day, start })),
           weekday: WEEKDAYS[s.day] ?? String(s.day),
           start,
           end: toTime(s.end),
@@ -427,20 +448,36 @@ import { GENERATE_PROMPT } from "./llmPrompts";
 // Funções para o chat da LLM
 // ===============
 
-export function freeSlots(state: State, now: Date) {
-  const weekStart = mondayOf(now).toISOString();
-  const kept = getKeptSessions(state, weekStart, now);
-  const blocked = kept.map((s) => ({ day: s.day, start: toMin(s.start), end: toMin(s.end) }));
+type ChatSlot = {
+  slot: number;           // índice GLOBAL (0..n-1), único nas duas semanas
+  weekKey: string;        // segunda-feira ISO da semana do slot
+  day: number; start: number; end: number;
+};
 
-  const slots = buildSlots(state.days, state.duration, blocked)
-    .filter((s) => !blocked.some((b) => conflictsWithGap(b, s)))
-    .filter((s) => plannedAt(weekStart, { day: s.day, start: toTime(s.start) }) > now)
-    .sort((a, b) => a.day - b.day || a.start - b.start);
+export function freeSlotsTwoWeeks(state: State, now: Date) {
+  const currentKey = mondayOf(now).toISOString();
+  const nextKey = shiftWeek(currentKey, 1);
+  const keys = [currentKey, nextKey];
 
-  // sessões da semana atual (para saber o que está planejado hoje em cada slot)
-  const current = state.weeks?.[weekStart] ?? (state.weekStart === weekStart ? state.sessions : []);
+  const perWeek = keys.map((key) => {
+    const list = state.weeks?.[key] ?? (key === state.weekStart ? state.sessions : []);
+    // atual: preserva passado/concluídas/iniciadas; próxima: só as concluídas
+    const kept = key === currentKey
+      ? getKeptSessions(state, key, now)
+      : list.filter((s) => s.status === "done");
+    const blocked = kept.map((s) => ({ day: s.day, start: toMin(s.start), end: toMin(s.end) }));
+    const slots = buildSlots(state.days, state.duration, blocked)
+      .filter((s) => !blocked.some((b) => conflictsWithGap(b, s)))
+      .filter((s) => key !== currentKey || plannedAt(key, { day: s.day, start: toTime(s.start) }) > now)
+      .sort((a, b) => a.day - b.day || a.start - b.start);
+    return { key, list, kept, slots };
+  });
 
-  return { weekStart, kept, slots, current };
+  let i = 0;
+  const slots: ChatSlot[] = perWeek.flatMap((w) =>
+    w.slots.map((s) => ({ slot: i++, weekKey: w.key, day: s.day, start: s.start, end: s.end })),
+  );
+  return { currentKey, nextKey, perWeek, slots };
 }
 
 export type ChatProposal = {
@@ -454,23 +491,30 @@ export type ChatProposal = {
 const configSig = (state: State) => JSON.stringify([state.days, state.subjects]);
 const slotSig = (slots: Slot[]) => slots.map((s) => `${s.day}:${s.start}-${s.end}`).join("|");
 
+export const slotSigTwo = (slots: { weekKey: string; day: number; start: number; end: number }[]) =>
+  slots.map((s) => `${s.weekKey}:${s.day}:${s.start}-${s.end}`).join("|");
+
 const sameSlot = (s: Session, sl: Slot) =>
   s.day === sl.day && toMin(s.start) === sl.start && toMin(s.end) === sl.end;
 
 /** Contexto enviado ao modelo: o mesmo payload da geração + o que está planejado em cada slot. */
 export function buildChatContext(state: State, subjects: Subject[], now: Date) {
-  const { weekStart, slots, current } = freeSlots(state, now);
-  const { stats, entries } = summarizeHistory(historyFor(allWeeks(state), weekStart), subjects, now);
-  const pending = current.filter((s) => s.status === "pending");
+  const { currentKey, perWeek, slots } = freeSlotsTwoWeeks(state, now);
+  const { stats, entries } = summarizeHistory(historyFor(allWeeks(state), currentKey), subjects, now);
+  const pendingOf = (key: string) =>
+    (perWeek.find((w) => w.key === key)?.list ?? []).filter((s) => s.status === "pending");
   const nameOf = (id?: string | null) =>
     (id && (subjects.find((s) => s.id === id)?.name ?? state.subjectNames?.[id])) || null;
-
-  const slotPayload = slots.map((s, i) => {
+  
+  const slotPayload = slots.map((s) => {
     const start = toTime(s.start);
-    const cur = pending.find((p) => sameSlot(p, s));
+    const cur = pendingOf(s.weekKey).find(
+      (x) => x.day === s.day && toMin(x.start) === s.start && toMin(x.end) === s.end,
+    );
     return {
-      slot: i,
-      date: ymd(plannedAt(weekStart, { day: s.day, start })),
+      slot: s.slot,
+      week: (s.weekKey === currentKey ? "atual" : "proxima") as "atual" | "proxima",
+      date: ymd(plannedAt(s.weekKey, { day: s.day, start })),
       weekday: WEEKDAYS[s.day] ?? String(s.day),
       start,
       end: toTime(s.end),
@@ -544,6 +588,16 @@ export function parseActions(raw: unknown): ConfigAction[] | null {
       }
       if (act.name === undefined && act.priority === undefined) return null;
       out.push(act);
+    } else if (a.type === "set_subject") {
+      const okWeekdays =
+        a.weekdays === "all" ||
+        (Array.isArray(a.weekdays) &&
+          a.weekdays.length > 0 &&
+          a.weekdays.every((d: unknown) => Number.isInteger(d) && (d as number) >= 0 && (d as number) <= 6));
+      const okWeeks = a.weeks === "atual" || a.weeks === "proxima" || a.weeks === "ambas";
+      if (typeof a.subjectId !== "string" || !okWeekdays || !okWeeks) return null;
+      out.push({ type: "set_subject", subjectId: a.subjectId, weekdays: a.weekdays, weeks: a.weeks });
+      continue;
     } else {
       return null;
     }
@@ -589,6 +643,9 @@ export function applyConfig(
           ? { ...s, ...(a.name ? { name: a.name } : {}), ...(a.priority ? { priority: a.priority } : {}) }
           : s,
       );
+    } else if (a.type === "set_subject") {
+      if (!subs.some((s) => s.id === a.subjectId)) return { ok: false, error: "Disciplina não encontrada." };
+      // aplicada depois da redistribuição, em applySetSubjects
     } else {
       if (subs.some((s) => s.name.trim().toLowerCase() === a.name.toLowerCase())) {
         return { ok: false, error: `A disciplina "${a.name}" já existe.` };
@@ -634,6 +691,13 @@ function describeActions(state: State, actions: ConfigAction[]) {
       });
     } else if (a.type === "add_subject") { 
       changes.push({ label: "Disciplina", from: "—", to: `${a.name} (${PRIORITY_LABEL[a.priority]})` });
+    } else if (a.type === "set_subject") {
+      const nameOf = (id?: string | null) =>
+        (id ? state.subjects.find((s) => s.id === id)?.name ?? state.subjectNames?.[id] : undefined) ?? "—";
+      
+      const days = a.weekdays === "all" ? "todos os dias" : a.weekdays.map((d) => WEEKDAYS[d]).join(", ");
+      const wk = a.weeks === "atual" ? "esta semana" : a.weeks === "proxima" ? "próxima semana" : "esta semana e próxima";
+      changes.push({ label: `${days} (${wk})`, from: "-", to: nameOf(a.subjectId) });
     } else {
       changes.push({ label: "Disciplina", from: subName(a.id), to: "removida" });
     }
@@ -642,6 +706,19 @@ function describeActions(state: State, actions: ConfigAction[]) {
     changes.push({ label: "Sessões futuras", from: "atuais", to: "redistribuídas nos novos horários/matérias" });
   }
   return changes;
+}
+
+function checkPlanIndexes(plan: { slot: number }[], n: number): boolean {
+  // Apagar
+  console.log("[Tamanhos divergentes do plano ao slot]", plan.length, "|", n)
+
+  if (plan.length !== n) return false;
+  const seen = new Set<number>();
+  for (const it of plan) {
+    if (!Number.isInteger(it.slot) || it.slot < 0 || it.slot >= n || seen.has(it.slot)) return false;
+    seen.add(it.slot);
+  }
+  return true;
 }
 
 /** Valida o plano do modelo contra os slots reais e calcula o que muda. */
@@ -657,9 +734,11 @@ export function toProposal(
     if (!actions) { console.warn("[toProposal] parseActions rejeitou", raw.actions); return null; }
     const cfg = applyConfig(state, actions);
     if (!cfg.ok) { console.warn("[toProposal] applyConfig:", cfg.error); return null; }
-    if (JSON.stringify([cfg.days, cfg.subjects]) === configSig(state)) {
-      console.warn("[toProposal] nada mudaria"); return null;
-    }
+    
+    
+    const hasSet = actions.some((a) => a.type === "set_subject");
+    const configChanged = JSON.stringify([cfg.days, cfg.subjects]) !== configSig(state);
+    if (!configChanged && !hasSet) { console.warn("[toProposal] nada mudaria"); return null; }
     return {
       summary: raw.summary,
       plan: null,
@@ -669,43 +748,113 @@ export function toProposal(
     };
   }
 
-  // 2) Plano de slots (o caminho que você já tinha)
-  const { slots, current } = freeSlots(state, now);
+  // 2) Plano de slots (duas semanas)
+  const { slots, perWeek } = freeSlotsTwoWeeks(state, now);
 
+  
 
-
-  // Apagar
-
-  console.log("Quantidade de slots livres", slots.length)
-  console.log("O raw plan durante o erro", raw.plan)
-
-
+  if (!Array.isArray(raw.plan) || !checkPlanIndexes(raw.plan as { slot: number }[], slots.length)) {
+    console.warn("[toProposal] índices do plano inválidos");
+    return null;
+  }
   const plan = validatePlan(raw.plan, slots.length, new Set(subjects.map((s) => s.id)));
   if (!plan) { console.warn("[toProposal] validatePlan rejeitou", raw.plan, "slots:", slots.length); return null; }
 
+  const pendingOf = (key: string) =>
+    (perWeek.find((w) => w.key === key)?.list ?? []).filter((s) => s.status === "pending");
+  const findCur = (sl: { weekKey: string; day: number; start: number; end: number }) =>
+    pendingOf(sl.weekKey).find(
+      (x) => x.day === sl.day && toMin(x.start) === sl.start && toMin(x.end) === sl.end,
+    );
 
-  const name = (id?: string) => subjects.find((s) => s.id === id)?.name ?? state.subjectNames?.[id ?? ""] ?? "—";
-  const pending = current.filter((s) => s.status === "pending");
+  const name = (id?: string) =>
+    subjects.find((s) => s.id === id)?.name ?? state.subjectNames?.[id ?? ""] ?? "—";
+
   const changes: ChatProposal["changes"] = [];
-
-  // Apagar
-  console.log("O plan durante o erro", plan)
-
   for (const item of plan) {
     const sl = slots[item.slot]!;
-    const cur = pending.find((p) => sameSlot(p, sl));
+    const cur = findCur(sl);
     if (cur && cur.subjectId === item.subjectId && cur.review === item.review) continue;
     changes.push({
-      label: `${WEEKDAYS[sl.day]} ${toTime(sl.start)}–${toTime(sl.end)}`,
-      from: cur ? name(cur.subjectId) + (cur.review ? " (revisão)" : "") : "(vazio)",
+      label: `${WEEKDAYS[sl.day]} ${ymd(plannedAt(sl.weekKey, { day: sl.day, start: toTime(sl.start) }))} ${toTime(sl.start)}–${toTime(sl.end)}`,      from: cur ? name(cur.subjectId) + (cur.review ? " (revisão)" : "") : "(vazio)",
       to: name(item.subjectId) + (item.review ? " (revisão)" : ""),
     });
   }
   if (!changes.length) { console.warn("[toProposal] plano igual ao atual"); return null; }
 
+  if (changes.length > plan.length * 0.8) {
+    console.warn("[toProposal] o plano alterou quase todos os slots", changes.length, plan.length);
+  }
 
-  return { summary: raw.summary, plan, actions: [], sig: slotSig(slots), changes };
+  return { summary: raw.summary, plan, actions: [], sig: slotSigTwo(slots), changes };
 }
+
+
+export function applyChatPlanTwoWeeks(
+  state: State,
+  subjects: Subject[],
+  p: ChatProposal,
+  now = new Date(),
+): { ok: true; patch: Partial<State> } | { ok: false; error: string } {
+  const { currentKey, perWeek, slots } = freeSlotsTwoWeeks(state, now);
+
+  // a rotina mudou desde a proposta (sessão concluída, horário passou, etc.)
+  if (slotSigTwo(slots) !== p.sig) return { ok: false, error: "A rotina mudou desde a sugestão." };
+
+  if (!p.plan || !checkPlanIndexes(p.plan as { slot: number }[], slots.length)) {
+    return { ok: false, error: "A sugestão ficou inválida." };
+  }
+  const ids = new Set(subjects.map((s) => s.id));
+  const plan = validatePlan(p.plan, slots.length, ids);
+  if (!plan) return { ok: false, error: "A sugestão ficou inválida." };
+
+  // revisão só vale para matéria já estudada (mesma garantia do generateWithLLM)
+  const { stats } = summarizeHistory(historyFor(allWeeks(state), currentKey), subjects, now);
+  const studied = new Set(stats.filter((s) => s.done > 0).map((s) => s.id));
+  for (const w of perWeek) for (const s of w.kept) if (s.status === "done") studied.add(s.subjectId);
+
+  const weeks = { ...(state.weeks ?? {}) };
+
+  for (const w of perWeek) {
+    const pending = w.list.filter((s) => s.status === "pending");
+
+    // os itens vêm em ordem de slot global, então a ordem de "studied" é cronológica
+    const fresh: Session[] = plan
+      .filter((item) => slots[item.slot]!.weekKey === w.key)
+      .sort((a, b) => a.slot - b.slot)
+      .map((item) => {
+        const sl = slots[item.slot]!;
+        const review = item.review && studied.has(item.subjectId);
+        if (!item.review) studied.add(item.subjectId);
+
+        // mantém o id quando nada mudou naquele slot (preserva rescheduledFrom etc.)
+        const cur = pending.find(
+          (x) => x.day === sl.day && toMin(x.start) === sl.start && toMin(x.end) === sl.end,
+        );
+        if (cur && cur.subjectId === item.subjectId && cur.review === review) return cur;
+
+        return {
+          id: uid(),
+          day: sl.day,
+          start: toTime(sl.start),
+          end: toTime(sl.end),
+          subjectId: item.subjectId,
+          review,
+          status: "pending" as const,
+        };
+      });
+
+    weeks[w.key] = [...w.kept, ...fresh].sort(
+      (a, b) => a.day - b.day || toMin(a.start) - toMin(b.start),
+    );
+  }
+
+  return {
+    ok: true,
+    patch: { weeks, sessions: weeks[currentKey] ?? [], weekStart: currentKey },
+  };
+}
+
 
 export async function applyChatProposal(
   state: State,
@@ -714,114 +863,114 @@ export async function applyChatProposal(
   now = new Date(),
 ): Promise<{ ok: true; patch: Partial<State> } | { ok: false; error: string }> {
   const actions = p.actions ?? []; // propostas antigas não têm o campo
-  if (actions.length === 0) return applyChatPlan(state, subjects, p, now); // caminho já existente
+  if (actions.length === 0) return applyChatPlanTwoWeeks(state, subjects, p, now);
 
-  if (configSig(state) !== p.sig) return { ok: false, error: "Suas disciplinas ou horários mudaram desde a sugestão." };
+  if (configSig(state) !== p.sig) {
+    return { ok: false, error: "Suas disciplinas ou horários mudaram desde a sugestão." };
+  }
 
   const cfg = applyConfig(state, actions);
   if (!cfg.ok) return cfg;
 
-  // <-- AQUI: a chamada de needsRedistribution
-  if (!needsRedistribution(actions)) {
-    return { ok: true, patch: { subjects: cfg.subjects } };
-  }
+  const setActions = actions.filter((a): a is SetSubjectAction => a.type === "set_subject");
+  const cfgActions = actions.filter((a) => a.type !== "set_subject");
 
-
-  const { weekStart, kept, current } = freeSlots(state, now);
-  const newValid = cfg.subjects.filter((s) => s.name.trim());
-  const subjectIds = new Set(newValid.map((s) => s.id));
-
-  // sessões pendentes futuras que continuam válidas no novo cenário ficam como estão
-  const retained = current.filter((s) => {
-    if (kept.some((k) => k.id === s.id)) return false;
-    const d = cfg.days[s.day];
-    return (
-      !!d?.enabled &&
-      toMin(s.start) >= toMin(d.start) &&
-      toMin(s.end) <= toMin(d.end) &&
-      subjectIds.has(s.subjectId)
-    );
-  });
-
-  const blocked = [...kept, ...retained].map((s) => ({ day: s.day, start: toMin(s.start), end: toMin(s.end) }));
-
-  // os slots novos/liberados são preenchidos com as regras de sempre (LLM, com fallback)
-  const { sessions: fresh } = await generateSafe({
-    days: cfg.days,
-    subjects: newValid,
-    duration: state.duration,
-    blocked,
-    weekStart,
-    now,
-    after: now,
-    history: historyFor(allWeeks(state), weekStart),
-  });
-
-  const sessions = [...kept, ...retained, ...fresh].sort(
-    (a, b) => a.day - b.day || toMin(a.start) - toMin(b.start),
-  );
-
-  // semanas futuras sem nada concluído são descartadas: o prepareWeeks as recria com a nova config
+  const { currentKey, nextKey, perWeek } = freeSlotsTwoWeeks(state, now);
   const weeks = { ...(state.weeks ?? {}) };
-  for (const key of Object.keys(weeks)) {
-    if (new Date(key) <= new Date(weekStart)) continue;
-    if (!weeks[key]!.some((s) => s.status === "done")) delete weeks[key];
+
+  if (needsRedistribution(cfgActions)) {
+    const newValid = cfg.subjects.filter((s) => s.name.trim());
+    const subjectIds = new Set(newValid.map((s) => s.id));
+
+    for (const w of perWeek) {
+      // pendentes que continuam válidos no novo cenário ficam como estão
+      const retained = w.list.filter((s) => {
+        if (w.kept.some((k) => k.id === s.id)) return false;
+        const d = cfg.days[s.day];
+        return (
+          !!d?.enabled &&
+          toMin(s.start) >= toMin(d.start) &&
+          toMin(s.end) <= toMin(d.end) &&
+          subjectIds.has(s.subjectId)
+        );
+      });
+
+      const blocked = [...w.kept, ...retained].map((s) => ({
+        day: s.day,
+        start: toMin(s.start),
+        end: toMin(s.end),
+      }));
+
+      const { sessions: fresh } = await fill({
+        days: cfg.days,
+        subjects: newValid,
+        duration: state.duration,
+        blocked,
+        weekStart: w.key,
+        now,
+        after: w.key === currentKey ? now : undefined, // só a semana atual tem passado
+        history: historyFor(weeks, w.key),
+      });
+
+      weeks[w.key] = [...w.kept, ...retained, ...fresh].sort(
+        (a, b) => a.day - b.day || toMin(a.start) - toMin(b.start),
+      );
+    }
+
+    // semanas além da próxima, sem nada concluído, são descartadas
+    for (const key of Object.keys(weeks)) {
+      if (new Date(key) <= new Date(nextKey)) continue;
+      if (!weeks[key]!.some((s) => s.status === "done")) delete weeks[key];
+    }
   }
-  weeks[weekStart] = sessions;
 
-  return { ok: true, patch: { days: cfg.days, subjects: cfg.subjects, sessions, weeks, weekStart } };
-}
-
-/** Aplica a proposta, revalidando tudo contra o estado atual. */
-export function applyChatPlan(
-  state: State,
-  subjects: Subject[],
-  p: ChatProposal,
-  now = new Date(),
-): { ok: true; patch: Partial<State> } | { ok: false; error: string } {
-  const { weekStart, kept, slots, current } = freeSlots(state, now);
-
-  // a rotina mudou desde a proposta (sessão concluída, horário passou, etc.)
-  if (slotSig(slots) !== p.sig) return { ok: false, error: "A rotina mudou desde a sugestão." };
-
-  const ids = new Set(subjects.map((s) => s.id));
-  if (!p.plan) return { ok: false, error: "A sugestão ficou inválida." };
-  const plan = validatePlan(p.plan, slots.length, ids);
-  if (!plan) return { ok: false, error: "A sugestão ficou inválida." };
-
-  // revisão só vale para matéria já estudada (mesma garantia do generateWithLLM)
-  const { stats } = summarizeHistory(historyFor(allWeeks(state), weekStart), subjects, now);
-  const studied = new Set(stats.filter((s) => s.done > 0).map((s) => s.id));
-  for (const s of kept) if (s.status === "done") studied.add(s.subjectId);
-
-  const pending = current.filter((s) => s.status === "pending");
-
-  const fresh: Session[] = plan.map((item) => {
-    const sl = slots[item.slot]!;
-    const review = item.review && studied.has(item.subjectId);
-    if (!item.review) studied.add(item.subjectId);
-
-    // mantém o id quando nada mudou naquele slot (preserva rescheduledFrom etc.)
-    const cur = pending.find((x) => sameSlot(x, sl));
-    if (cur && cur.subjectId === item.subjectId && cur.review === review) return cur;
-
-    return {
-      id: uid(),
-      day: sl.day,
-      start: toTime(sl.start),
-      end: toTime(sl.end),
-      subjectId: item.subjectId,
-      review,
-      status: "pending",
-    };
-  });
-
-  const sessions = [...kept, ...fresh].sort(
-    (a, b) => a.day - b.day || toMin(a.start) - toMin(b.start),
-  );
+  // por último: trocas de matéria, já sobre os slots regenerados
+  const finalWeeks = setActions.length
+    ? applySetSubjects(state, weeks, setActions, currentKey, nextKey, now)
+    : weeks;
 
   return {
     ok: true,
-    patch: { sessions, weeks: { ...(state.weeks ?? {}), [weekStart]: sessions }, weekStart },
+    patch: {
+      days: cfg.days,
+      subjects: cfg.subjects,
+      sessions: finalWeeks[currentKey] ?? [],
+      weeks: finalWeeks,
+      weekStart: currentKey,
+    },
   };
+
+}
+
+export function applySetSubjects(
+  state: State,
+  weeks: Record<string, Session[]>,
+  actions: SetSubjectAction[],
+  currentKey: string,
+  nextKey: string,
+  now: Date,
+): Record<string, Session[]> {
+  const out = { ...weeks };
+
+  for (const a of actions) {
+    const keys =
+      a.weeks === "atual" ? [currentKey] : a.weeks === "proxima" ? [nextKey] : [currentKey, nextKey];
+
+    for (const key of keys) {
+      // atual: preserva passado, concluídas e já iniciadas; próxima: só as concluídas
+      const protectedIds = new Set(
+        (key === currentKey
+          ? getKeptSessions(state, key, now)
+          : (out[key] ?? []).filter((s) => s.status === "done")
+        ).map((s) => s.id),
+      );
+
+      out[key] = (out[key] ?? []).map((s) => {
+        if (protectedIds.has(s.id) || s.status !== "pending") return s;
+        if (a.weekdays !== "all" && !a.weekdays.includes(s.day)) return s;
+        return { ...s, subjectId: a.subjectId, review: false };
+      });
+    }
+  }
+  return out;
 }
