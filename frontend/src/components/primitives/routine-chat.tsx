@@ -1,4 +1,4 @@
-import { useRef, useState, useEffect } from "react";
+import { useRef, useState, useEffect, useMemo } from "react";
 import {
   ActivityIndicator, FlatList, KeyboardAvoidingView, Modal, Platform,
   Pressable, StyleSheet, Text, TextInput, View,
@@ -42,7 +42,7 @@ export function RoutineChat({
 
   const [applying, setApplying] = useState(false);
 
-
+  const reversedMsgs = useMemo(() => [...msgs].reverse(), [msgs]);
 
   const push = (m: Omit<Msg, "id">): Msg => {
     const msg = { ...m, id: uid() };
@@ -230,11 +230,13 @@ export function RoutineChat({
 
           <FlatList
             ref={listRef}
-            data={msgs}
+            inverted
+            data={reversedMsgs}
             extraData={applying}
             keyExtractor={(m) => m.id}
             contentContainerStyle={{ padding: 12, gap: 8 }}
-            onContentSizeChange={() => listRef.current?.scrollToEnd({ animated: true })}
+            // remova o onContentSizeChange
+            ListHeaderComponent={busy ? <ActivityIndicator style={{ margin: 8 }} /> : undefined}
             renderItem={({ item: m }) => (
               <View style={[styles.bubble, m.role === "user" ? styles.user : styles.bot]}>
                 <Text style={m.role === "user" ? styles.userText : styles.botText}>{m.content}</Text>
@@ -276,7 +278,6 @@ export function RoutineChat({
                 )}
               </View>
             )}
-            ListFooterComponent={busy ? <ActivityIndicator style={{ margin: 8 }} /> : undefined}
           />
 
           <View style={styles.inputRow}>
