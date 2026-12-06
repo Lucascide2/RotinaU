@@ -17,7 +17,7 @@ import { chatHistoryRouter } from "./chat-history";
 /* -------------------------------------------------------------------------- */
 
 const ALLOWED_ORIGIN = process.env.ALLOWED_ORIGIN;
-const DAILY_LIMIT = 500; // por usuário
+const DAILY_LIMIT = 21; // por usuário
 const GLOBAL_DAILY_LIMIT = Number(process.env.GLOBAL_DAILY_LIMIT ?? 500); // teto somando todos os usuários
 const PORT = Number(process.env.PORT ?? 3000);
 // Em produção atrás do Nginx, use HOST=127.0.0.1: o Node deixa de ser acessível direto
