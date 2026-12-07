@@ -49,3 +49,4 @@ backend/comandos.txt
 backend/nginx-rotinau.conf
 backend/codigos.txt
 backend/backup
+base_backup.sql
