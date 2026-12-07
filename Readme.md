@@ -1,4 +1,4 @@
-# Guia de instalação e publicação do aplicativo
+# Guia de instalação e publicação da aplicação
 
 Este documento apresenta as instruções necessárias para configurar e executar uma versão própria da aplicação, contemplando a implantação do backend em um servidor VPS (incluindo o banco de dados PostgreSQL) e a geração das versões Android e Web do frontend.
 
