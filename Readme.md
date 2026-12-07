@@ -1,6 +1,6 @@
 # Guia de instalação e publicação do aplicativo
 
-Este documento apresenta as instruções necessárias para configurar e executar uma versão própria da aplicação, contemplando a implantação do backend em um servidor VPS e a geração das versões Android e Web do frontend.
+Este documento apresenta as instruções necessárias para configurar e executar uma versão própria da aplicação, contemplando a implantação do backend em um servidor VPS (incluindo o banco de dados PostgreSQL) e a geração das versões Android e Web do frontend.
 
 # 1. Backend
 
@@ -255,11 +255,128 @@ Edite o arquivo:
 nano .env
 ```
 
-Atualize os campos necessários com os valores correspondentes à sua instalação, especialmente aqueles relacionados a credenciais, configurações do servidor e serviços externos.
+Atualize os campos necessários com os valores correspondentes à sua instalação, especialmente aqueles relacionados a credenciais, configurações do servidor e serviços externos. O campo `DATABASE_URL` será preenchido na próxima etapa, após a criação do banco de dados.
 
 **Importante:** não compartilhe o arquivo `.env` nem o envie para o repositório Git.
 
-## 1.6. Instalação das dependências do backend
+## 1.6. Banco de dados PostgreSQL
+
+O backend utiliza o PostgreSQL como banco de dados. Nesta etapa, ele será instalado no próprio servidor VPS, configurado e mantido ativo, e o schema da aplicação será criado a partir do arquivo `backend/sql/schema.sql`.
+
+### Instalação do PostgreSQL
+
+Instale o PostgreSQL e os módulos adicionais:
+
+```bash
+sudo apt update
+sudo apt install postgresql postgresql-contrib -y
+```
+
+Habilite a inicialização automática do serviço e inicie-o:
+
+```bash
+sudo systemctl enable postgresql
+sudo systemctl start postgresql
+```
+
+Verifique se o serviço está ativo:
+
+```bash
+sudo systemctl status postgresql
+```
+
+Confirme também que o servidor está aceitando conexões:
+
+```bash
+pg_lsclusters
+```
+
+O cluster deve aparecer com o status `online`.
+
+### Definição da senha do usuário `postgres`
+
+Acesse o console do PostgreSQL com o usuário administrador:
+
+```bash
+sudo -u postgres psql
+```
+
+Dentro do console, defina a senha do usuário `postgres`, substituindo `senha` por uma senha forte:
+
+```sql
+ALTER USER postgres WITH PASSWORD 'senha';
+```
+
+### Criação do banco de dados
+
+Ainda no console do PostgreSQL, crie o banco de dados da aplicação:
+
+```sql
+CREATE DATABASE rotinau;
+```
+
+Verifique se o banco foi criado:
+
+```sql
+\l
+```
+
+Saia do console:
+
+```sql
+\q
+```
+
+### Criação do schema
+
+O arquivo `schema.sql` contém os comandos de criação das tabelas e demais estruturas do banco. A partir da raiz do projeto clonado, execute:
+
+```bash
+psql "postgres://postgres:senha@localhost:5432/rotinau" -f backend/sql/schema.sql
+```
+
+Substitua `senha` pela senha definida anteriormente.
+
+Para conferir se as tabelas foram criadas, abra o console conectado ao banco:
+
+```bash
+psql "postgres://postgres:senha@localhost:5432/rotinau"
+```
+
+E liste as tabelas:
+
+```sql
+\dt
+```
+
+Saia com `\q`.
+
+### Configuração do `.env` do backend
+
+**Lembrete:** ajuste o arquivo `.env` do backend (`backend/.env`) para que o campo `DATABASE_URL` aponte para o banco criado:
+
+```bash
+nano backend/.env
+```
+
+```env
+DATABASE_URL=postgres://postgres:senha@localhost:5432/rotinau
+```
+
+Substitua `senha` pela senha definida para o usuário `postgres`. Caso a senha contenha caracteres especiais (como `@`, `#`, `/` ou `:`), eles precisam ser codificados em formato URL (por exemplo, `@` torna-se `%40`).
+
+### Segurança e disponibilidade
+
+- Por padrão, o PostgreSQL aceita conexões apenas de `localhost`, o que é suficiente, pois o backend roda no mesmo servidor. **Não** libere a porta `5432` no UFW nem no firewall do provedor VPS.
+- O serviço foi habilitado com `systemctl enable`, portanto será iniciado automaticamente após reinicializações do servidor.
+- Para reiniciar o banco, utilize `sudo systemctl restart postgresql`, e para consultar os logs, `sudo journalctl -u postgresql`.
+- Recomenda-se realizar backups periódicos, por exemplo:
+
+```bash
+pg_dump "postgres://postgres:senha@localhost:5432/rotinau" > backup_rotinau.sql
+```
+
+## 1.7. Instalação das dependências do backend
 
 Acesse o diretório do backend:
 
@@ -273,15 +390,15 @@ Instale as dependências:
 npm install
 ```
 
-## 1.7. Inicialização do backend
+## 1.8. Inicialização do backend
 
-Após configurar as variáveis de ambiente e instalar as dependências, inicie o servidor:
+Após configurar as variáveis de ambiente (incluindo o `DATABASE_URL`), criar o banco de dados e instalar as dependências, inicie o servidor:
 
 ```bash
 npm run start
 ```
 
-O backend deverá começar a executar utilizando as configurações definidas no arquivo `.env`.
+O backend deverá começar a executar utilizando as configurações definidas no arquivo `.env` e conectando-se ao banco de dados PostgreSQL.
 
 ### Execução contínua com PM2 (recomendado)
 
@@ -501,7 +618,8 @@ Caso deseje utilizar um domínio próprio, acesse as configurações do projeto 
 Após concluir as etapas, a infraestrutura deverá estar organizada da seguinte maneira:
 
 - **Backend:** executado no servidor VPS, com gerenciamento de processos pelo PM2 e acesso externo protegido pelo Nginx e HTTPS.
+- **Banco de dados:** PostgreSQL instalado no próprio VPS, ativo como serviço do sistema, acessível apenas localmente e com o schema criado a partir de `backend/sql/schema.sql`.
 - **Android:** disponibilizado por meio de um arquivo APK gerado pelo EAS Build.
 - **Web:** disponibilizado por meio de um build Expo publicado na Vercel.
 
-Dessa forma, será possível executar e disponibilizar uma versão própria da aplicação, mantendo o backend sob sua administração e oferecendo acesso ao frontend tanto por dispositivos Android quanto por navegadores Web.
+Dessa forma, será possível executar e disponibilizar uma versão própria da aplicação, mantendo o backend e o banco de dados sob sua administração e oferecendo acesso ao frontend tanto por dispositivos Android quanto por navegadores Web.
